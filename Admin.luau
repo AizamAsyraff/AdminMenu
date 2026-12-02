@@ -2198,6 +2198,465 @@ registerCommand({
 	usage = "hidename [on|off]",
 	run = function(args) setHideName(parseBool(args[1], State.toggles.hidename)) end,
 })
+-- =============================================================================
+-- v3.5 additions: dash, airjump, antivoid, nofall, tppart, chams, tracers,
+-- aimline, clickdelete, playerlist, saveinstance, exec
+-- =============================================================================
+State.toggles.antivoid    = false
+State.toggles.nofall      = false
+State.toggles.chams       = false
+State.toggles.tracers     = false
+State.toggles.aimline     = false
+State.toggles.clickdelete = false
+State.toggles.airjump     = false
+State.numbers.dashForce   = State.numbers.dashForce   or 120
+State.numbers.airJumpMax  = State.numbers.airJumpMax  or 0
+State.__airJumpsUsed      = 0
+State.__lastSafeCFrame    = nil
+
+-- Executor-level Drawing API test ----------------------------------------
+local function hasDrawing()
+	local ok = pcall(function() return Drawing and Drawing.new end)
+	return ok and Drawing and Drawing.new ~= nil
+end
+
+-- dash: one-shot forward burst (bind to a key) ---------------------------
+local function doDash()
+	local hrp = getHRP()
+	if not hrp then err("no HRP"); return end
+	local cam = Workspace.CurrentCamera
+	local dir = cam and cam.CFrame.LookVector or hrp.CFrame.LookVector
+	local flat = Vector3.new(dir.X, 0, dir.Z)
+	if flat.Magnitude < 0.001 then flat = hrp.CFrame.LookVector end
+	hrp.AssemblyLinearVelocity = flat.Unit * State.numbers.dashForce
+end
+
+-- airjump: allow extra jumps while airborne ------------------------------
+local function setAirJump(on, count)
+	if count ~= nil then
+		State.numbers.airJumpMax = math.max(0, tonumber(count) or 0)
+	end
+	State.toggles.airjump = on
+	dropScope("airjump")
+	if on then
+		trackScope("airjump", UIS.JumpRequest:Connect(function()
+			local hum = getHumanoid()
+			if not hum then return end
+			local st = hum:GetState()
+			if st == Enum.HumanoidStateType.Freefall or st == Enum.HumanoidStateType.Jumping then
+				local maxN = State.numbers.airJumpMax
+				if maxN == 0 or State.__airJumpsUsed < maxN then
+					State.__airJumpsUsed = State.__airJumpsUsed + 1
+					hum:ChangeState(Enum.HumanoidStateType.Jumping)
+				end
+			else
+				State.__airJumpsUsed = 0
+			end
+		end))
+		okMsg(("airjump on \u{00B7} %s"):format(
+			State.numbers.airJumpMax == 0 and "infinite" or
+			("max " .. tostring(State.numbers.airJumpMax))))
+	else
+		info("airjump off")
+	end
+end
+
+-- antivoid: tp back to last safe spot if falling off map ----------------
+local function setAntiVoid(on)
+	State.toggles.antivoid = on
+	if on then
+		startLoop("antivoid", function()
+			local hrp = getHRP()
+			local hum = getHumanoid()
+			if not hrp or not hum then return end
+			if hum.FloorMaterial ~= Enum.Material.Air then
+				State.__lastSafeCFrame = hrp.CFrame + Vector3.new(0, 3, 0)
+			end
+			if hrp.Position.Y < -500 then
+				if State.__lastSafeCFrame then
+					hrp.CFrame = State.__lastSafeCFrame
+					hrp.AssemblyLinearVelocity = Vector3.zero
+				else
+					hum.Health = 0
+				end
+			end
+		end, 15)
+		okMsg("antivoid on")
+	else
+		stopLoop("antivoid")
+		info("antivoid off")
+	end
+end
+
+-- nofall: heal during freefall so landing never hurts -------------------
+local function setNoFall(on)
+	State.toggles.nofall = on
+	if on then
+		startLoop("nofall", function()
+			local hum = getHumanoid()
+			if not hum then return end
+			if hum:GetState() == Enum.HumanoidStateType.Freefall then
+				if hum.Health < hum.MaxHealth then
+					hum.Health = hum.MaxHealth
+				end
+			end
+		end, 30)
+		okMsg("nofall on")
+	else
+		stopLoop("nofall")
+		info("nofall off")
+	end
+end
+
+-- tppart: tp to a part by its name --------------------------------------
+local function tpPart(name)
+	if not name or name == "" then err("usage: tppart <name>"); return end
+	local hrp = getHRP()
+	if not hrp then err("no HRP"); return end
+	local lower = name:lower()
+	local found
+	for _, d in Workspace:GetDescendants() do
+		if d:IsA("BasePart") and d.Name:lower() == lower then
+			found = d
+			break
+		end
+	end
+	if not found then err("part not found: " .. name); return end
+	hrp.CFrame = CFrame.new(found.Position + Vector3.new(0, 4, 0))
+	okMsg(("tp -> part %s"):format(found.Name))
+end
+
+-- chams: Highlight-based through-wall ESP -------------------------------
+local chamsMap = {}
+local function clearChamsAll()
+	for plr, data in pairs(chamsMap) do
+		if data.highlight then pcall(function() data.highlight:Destroy() end) end
+		if data.charConn then pcall(function() data.charConn:Disconnect() end) end
+	end
+	chamsMap = {}
+end
+local function attachChams(plr)
+	if plr == LocalPlayer then return end
+	if chamsMap[plr] and chamsMap[plr].highlight and chamsMap[plr].highlight.Parent then return end
+	local char = plr.Character
+	if not char then return end
+	local h = Instance.new("Highlight")
+	h.Name             = "\0"
+	h.FillColor        = Theme.accent
+	h.FillTransparency = 0.55
+	h.OutlineColor     = Theme.accentBright
+	h.OutlineTransparency = 0
+	h.DepthMode        = Enum.HighlightDepthMode.AlwaysOnTop
+	h.Adornee          = char
+	h.Parent           = char
+	chamsMap[plr] = chamsMap[plr] or {}
+	chamsMap[plr].highlight = h
+	if not chamsMap[plr].charConn then
+		chamsMap[plr].charConn = plr.CharacterAdded:Connect(function(newChar)
+			task.wait(0.3)
+			if not State.toggles.chams then return end
+			if chamsMap[plr] and chamsMap[plr].highlight then
+				pcall(function() chamsMap[plr].highlight:Destroy() end)
+			end
+			local h2 = Instance.new("Highlight")
+			h2.Name             = "\0"
+			h2.FillColor        = Theme.accent
+			h2.FillTransparency = 0.55
+			h2.OutlineColor     = Theme.accentBright
+			h2.DepthMode        = Enum.HighlightDepthMode.AlwaysOnTop
+			h2.Adornee          = newChar
+			h2.Parent           = newChar
+			chamsMap[plr].highlight = h2
+		end)
+	end
+end
+local function setChams(on)
+	State.toggles.chams = on
+	dropScope("chams")
+	if on then
+		for _, plr in Players:GetPlayers() do attachChams(plr) end
+		trackScope("chams", Players.PlayerAdded:Connect(function(plr)
+			if plr.Character then
+				attachChams(plr)
+			else
+				task.spawn(function()
+					plr.CharacterAdded:Wait()
+					task.wait(0.3)
+					attachChams(plr)
+				end)
+			end
+		end))
+		trackScope("chams", Players.PlayerRemoving:Connect(function(plr)
+			if chamsMap[plr] then
+				if chamsMap[plr].highlight then
+					pcall(function() chamsMap[plr].highlight:Destroy() end)
+				end
+				if chamsMap[plr].charConn then
+					pcall(function() chamsMap[plr].charConn:Disconnect() end)
+				end
+				chamsMap[plr] = nil
+			end
+		end))
+		okMsg("chams on")
+	else
+		clearChamsAll()
+		info("chams off")
+	end
+end
+
+-- tracers: Drawing lines from bottom-center to each player --------------
+local tracerMap = {}
+local function clearTracersAll()
+	for _, line in pairs(tracerMap) do pcall(function() line:Remove() end) end
+	tracerMap = {}
+end
+local function makeTracer(plr)
+	if plr == LocalPlayer then return end
+	if tracerMap[plr] then return end
+	local l = Drawing.new("Line")
+	l.Thickness   = 1
+	l.Color       = Theme.accent
+	l.Transparency = 1
+	l.Visible     = false
+	tracerMap[plr] = l
+end
+local function setTracers(on)
+	State.toggles.tracers = on
+	dropScope("tracers")
+	if on then
+		if not hasDrawing() then
+			err("Drawing API not available in this executor")
+			State.toggles.tracers = false
+			return
+		end
+		for _, plr in Players:GetPlayers() do makeTracer(plr) end
+		trackScope("tracers", Players.PlayerAdded:Connect(function(plr)
+			task.wait(0.2)
+			makeTracer(plr)
+		end))
+		trackScope("tracers", Players.PlayerRemoving:Connect(function(plr)
+			if tracerMap[plr] then
+				pcall(function() tracerMap[plr]:Remove() end)
+				tracerMap[plr] = nil
+			end
+		end))
+		startLoop("tracers", function()
+			local cam = Workspace.CurrentCamera
+			if not cam then return end
+			local vp = cam.ViewportSize
+			local anchor = Vector2.new(vp.X / 2, vp.Y)
+			for plr, line in pairs(tracerMap) do
+				if plr.Character and plr.Character.PrimaryPart then
+					local vpoint, onscreen = cam:WorldToViewportPoint(plr.Character.PrimaryPart.Position)
+					if onscreen then
+						line.From    = anchor
+						line.To      = Vector2.new(vpoint.X, vpoint.Y)
+						line.Visible = true
+					else
+						line.Visible = false
+					end
+				else
+					line.Visible = false
+				end
+			end
+		end, 60)
+		okMsg("tracers on")
+	else
+		stopLoop("tracers")
+		clearTracersAll()
+		info("tracers off")
+	end
+end
+
+-- aimline: single line from viewport center to nearest player ----------
+local aimLineDraw
+local function setAimLine(on)
+	State.toggles.aimline = on
+	dropScope("aimline")
+	if on then
+		if not hasDrawing() then
+			err("Drawing API not available in this executor")
+			State.toggles.aimline = false
+			return
+		end
+		if not aimLineDraw then
+			aimLineDraw = Drawing.new("Line")
+			aimLineDraw.Thickness    = 1.5
+			aimLineDraw.Color        = Theme.danger
+			aimLineDraw.Transparency = 1
+			aimLineDraw.Visible      = false
+		end
+		startLoop("aimline", function()
+			local cam = Workspace.CurrentCamera
+			local myHRP = getHRP()
+			if not cam or not myHRP then
+				if aimLineDraw then aimLineDraw.Visible = false end
+				return
+			end
+			local vp = cam.ViewportSize
+			local center = Vector2.new(vp.X / 2, vp.Y / 2)
+			local nearest, bestDist
+			for _, plr in Players:GetPlayers() do
+				if plr ~= LocalPlayer and plr.Character and plr.Character.PrimaryPart then
+					local d = (plr.Character.PrimaryPart.Position - myHRP.Position).Magnitude
+					if not bestDist or d < bestDist then
+						bestDist = d
+						nearest = plr
+					end
+				end
+			end
+			if nearest then
+				local vpoint, onscreen = cam:WorldToViewportPoint(
+					nearest.Character.PrimaryPart.Position)
+				if onscreen then
+					aimLineDraw.From    = center
+					aimLineDraw.To      = Vector2.new(vpoint.X, vpoint.Y)
+					aimLineDraw.Visible = true
+				else
+					aimLineDraw.Visible = false
+				end
+			else
+				aimLineDraw.Visible = false
+			end
+		end, 60)
+		okMsg("aimline on")
+	else
+		stopLoop("aimline")
+		if aimLineDraw then
+			pcall(function() aimLineDraw:Remove() end)
+			aimLineDraw = nil
+		end
+		info("aimline off")
+	end
+end
+
+-- clickdelete: click a part to destroy it (client-side) ----------------
+local function setClickDelete(on)
+	State.toggles.clickdelete = on
+	dropScope("clickdelete")
+	if on then
+		local mouse = LocalPlayer:GetMouse()
+		trackScope("clickdelete", UIS.InputBegan:Connect(function(input, gp)
+			if gp then return end
+			if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+			local target = mouse.Target
+			if not target then return end
+			if target:IsDescendantOf(LocalPlayer.Character or {}) then return end
+			local name = target.Name
+			pcall(function() target:Destroy() end)
+			okMsg("deleted: " .. name)
+		end))
+		okMsg("clickdelete on \u{00B7} click any part to remove it")
+	else
+		info("clickdelete off")
+	end
+end
+
+-- playerlist: dump every player's name / dist / hp / team to console ---
+local function showPlayerList()
+	local plrs = Players:GetPlayers()
+	local myHRP = getHRP()
+	pushOutput("info", ("players (%d):"):format(#plrs))
+	table.sort(plrs, function(a, b) return a.Name < b.Name end)
+	for _, plr in plrs do
+		local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+		local hp  = hum and ("%d/%d"):format(math.floor(hum.Health), math.floor(hum.MaxHealth)) or "?"
+		local dist = "?"
+		if myHRP and plr.Character and plr.Character.PrimaryPart then
+			dist = ("%d"):format(
+				(plr.Character.PrimaryPart.Position - myHRP.Position).Magnitude)
+		end
+		local team = (plr.Team and plr.Team.Name) or "none"
+		local self_marker = (plr == LocalPlayer) and " (you)" or ""
+		pushOutput("info", ("  %s @%s%s \u{00B7} %s hp \u{00B7} %s studs \u{00B7} %s"):format(
+			plr.DisplayName, plr.Name, self_marker, hp, dist, team))
+	end
+end
+
+-- saveinstance: executor-provided -------------------------------------
+local function doSaveInstance()
+	if type(saveinstance) == "function" then
+		local ok, e = pcall(saveinstance)
+		if ok then okMsg("saveinstance started") else err("saveinstance: " .. tostring(e)) end
+	elseif type(saveplace) == "function" then
+		local ok, e = pcall(saveplace)
+		if ok then okMsg("saveplace started") else err("saveplace: " .. tostring(e)) end
+	else
+		err("executor has no saveinstance / saveplace function")
+	end
+end
+
+-- exec: run arbitrary Luau from the input bar -------------------------
+local function doExec(code)
+	if not code or code == "" then err("usage: exec <lua code>"); return end
+	local fn, loadErr = loadstring(code)
+	if not fn then err("parse: " .. tostring(loadErr)); return end
+	local ok, runErr = pcall(fn)
+	if ok then okMsg("exec ok") else err("runtime: " .. tostring(runErr)) end
+end
+
+-- Command registrations -----------------------------------------------
+registerCommand({
+	names = { "dash" }, desc = "burst forward (bind to a key)",
+	usage = "dash  \u{00B7}  bind Q dash",
+	run = function() doDash() end,
+})
+registerCommand({
+	names = { "airjump", "doublejump" }, desc = "jump mid-air up to N times (0 = infinite)",
+	usage = "airjump [N|off]",
+	run = function(args)
+		if args[1] == "off" or args[1] == "false" then setAirJump(false); return end
+		setAirJump(true, args[1])
+	end,
+})
+registerCommand({
+	names = { "antivoid" }, desc = "tp back when you fall off the map",
+	usage = "antivoid [on|off]",
+	run = function(args) setAntiVoid(parseBool(args[1], State.toggles.antivoid)) end,
+})
+registerCommand({
+	names = { "nofall" }, desc = "immune to fall damage",
+	usage = "nofall [on|off]",
+	run = function(args) setNoFall(parseBool(args[1], State.toggles.nofall)) end,
+})
+registerCommand({
+	names = { "tppart", "part" }, desc = "tp to a part by name",
+	usage = "tppart <name>",
+	run = function(args) tpPart(args[1]) end,
+})
+registerCommand({
+	names = { "chams" }, desc = "filled-color ESP through walls",
+	usage = "chams [on|off]",
+	run = function(args) setChams(parseBool(args[1], State.toggles.chams)) end,
+})
+registerCommand({
+	names = { "tracers" }, desc = "line from screen to each player",
+	usage = "tracers [on|off]",
+	run = function(args) setTracers(parseBool(args[1], State.toggles.tracers)) end,
+})
+registerCommand({
+	names = { "aimline" }, desc = "line to nearest player",
+	usage = "aimline [on|off]",
+	run = function(args) setAimLine(parseBool(args[1], State.toggles.aimline)) end,
+})
+registerCommand({
+	names = { "clickdelete", "clickdel" }, desc = "click a part to delete it (client-side)",
+	usage = "clickdelete [on|off]",
+	run = function(args) setClickDelete(parseBool(args[1], State.toggles.clickdelete)) end,
+})
+registerCommand({
+	names = { "playerlist", "lsplr", "players" }, desc = "dump every player's info",
+	run = function() showPlayerList() end,
+})
+registerCommand({
+	names = { "saveinstance", "savemap" }, desc = "save the place as .rbxl (executor-dependent)",
+	run = function() doSaveInstance() end,
+})
+registerCommand({
+	names = { "exec", "lua" }, desc = "execute arbitrary Luau",
+	usage = "exec <code>",
+	run = function(args) doExec(table.concat(args, " ")) end,
+})
 registerCommand({
 	names = { "quit", "exit", "unload" }, desc = "unload the admin script",
 	run = function() if Env.__PA_ADMIN_SHUTDOWN then Env.__PA_ADMIN_SHUTDOWN() end end,
@@ -2267,6 +2726,16 @@ local function buildUI()
 	UI.Root = root
 	local rootScale = make("UIScale", { Scale = 1, Parent = root })
 	UI.RootScale = rootScale
+
+	-- Mobile: bigger, finger-friendly ------------------------------------
+	local isTouchOnly = UIS.TouchEnabled and not UIS.KeyboardEnabled and not UIS.MouseEnabled
+	if isTouchOnly then
+		rootScale.Scale = 1.2
+		-- also enlarge the floating minimized chip
+		chip.Size = UDim2.fromOffset(210, 42)
+		chip.TextSize = 14
+	end
+	UI.isTouchOnly = isTouchOnly
 
 	-- Top accent hairline ------------------------------------------------
 	local topGlow = make("Frame", {
@@ -2369,11 +2838,12 @@ local function buildUI()
 
 	local tabs       = {}
 	local currentTab = "commands"
-	local tabOrder   = { "commands", "keybinds", "toggles", "console" }
+	local tabOrder   = { "commands", "keybinds", "toggles", "players", "console" }
 	local tabInfo    = {
 		commands = { "COMMANDS", "\u{25BA}" },
 		keybinds = { "KEYBINDS", "\u{229E}" },
 		toggles  = { "TOGGLES",  "\u{25C9}" },
+		players  = { "PLAYERS",  "\u{2318}" },
 		console  = { "CONSOLE",  "\u{25B8}" },
 	}
 
@@ -2389,6 +2859,7 @@ local function buildUI()
 			data.textLbl.TextColor3 = active and Theme.white or Theme.muted
 			data.iconLbl.TextColor3 = active and Theme.accentBright or Theme.dim
 		end
+		if key == "players" and UI.renderPlayers then UI.renderPlayers() end
 	end
 	UI.showTab = showTab
 
@@ -2701,6 +3172,28 @@ local function buildUI()
 		chip.BackgroundTransparency = 0.1
 	end
 
+	local function isModifierKC(kc)
+		return kc == Enum.KeyCode.LeftControl  or kc == Enum.KeyCode.RightControl
+			or kc == Enum.KeyCode.LeftShift    or kc == Enum.KeyCode.RightShift
+			or kc == Enum.KeyCode.LeftAlt      or kc == Enum.KeyCode.RightAlt
+	end
+	local function buildChord(kc)
+		local parts = {}
+		if UIS:IsKeyDown(Enum.KeyCode.LeftControl) or UIS:IsKeyDown(Enum.KeyCode.RightControl) then
+			table.insert(parts, "Ctrl")
+		end
+		if UIS:IsKeyDown(Enum.KeyCode.LeftShift) or UIS:IsKeyDown(Enum.KeyCode.RightShift) then
+			table.insert(parts, "Shift")
+		end
+		if UIS:IsKeyDown(Enum.KeyCode.LeftAlt) or UIS:IsKeyDown(Enum.KeyCode.RightAlt) then
+			table.insert(parts, "Alt")
+		end
+		table.insert(parts, kc.Name)
+		return table.concat(parts, "+")
+	end
+	UI.isModifierKC = isModifierKC
+	UI.buildChord   = buildChord
+
 	function UI.consumeKey(kc)
 		if not UI.keybind.pending then return false end
 		local pending = UI.keybind.pending
@@ -2710,14 +3203,17 @@ local function buildUI()
 			return true
 		end
 		if not kc or kc == Enum.KeyCode.Unknown then return true end
+		-- modifier alone: keep waiting for a real key
+		if isModifierKC(kc) then return true end
+		local chord = buildChord(kc)
 		-- drop any prior bind for this command
 		for k, v in pairs(State.keybinds) do
 			if v == pending.cmd then State.keybinds[k] = nil end
 		end
-		State.keybinds[kc.Name] = pending.cmd
+		State.keybinds[chord] = pending.cmd
 		UI.keybind.pending = nil
 		configSave()
-		okMsg(("bound %s -> %s"):format(kc.Name, pending.cmd))
+		okMsg(("bound %s -> %s"):format(chord, pending.cmd))
 		if renderKeybinds then renderKeybinds() end
 		return true
 	end
@@ -2808,8 +3304,15 @@ local function buildUI()
 		{ key = "esp",         text = "ESP",            on = "esp on",         off = "esp off" },
 		{ key = "tpclick",     text = "Click to TP",    on = "tpclick on",     off = "tpclick off" },
 		{ key = "specclick",   text = "Click Spectate", on = "specclick on",   off = "specclick off" },
+		{ key = "clickdelete", text = "Click Delete",   on = "clickdelete on", off = "clickdelete off" },
 		{ key = "loopfling",   text = "Loop Fling",     on = "loopfling on",   off = "loopfling off" },
 		{ key = "autoclick",   text = "Auto Click",     on = "autoclick",      off = "stopclick" },
+		{ key = "chams",       text = "Chams",          on = "chams on",       off = "chams off" },
+		{ key = "tracers",     text = "Tracers",        on = "tracers on",     off = "tracers off" },
+		{ key = "aimline",     text = "Aim Line",       on = "aimline on",     off = "aimline off" },
+		{ key = "antivoid",    text = "Anti Void",      on = "antivoid on",    off = "antivoid off" },
+		{ key = "nofall",      text = "No Fall Damage", on = "nofall on",      off = "nofall off" },
+		{ key = "airjump",     text = "Air Jump",       on = "airjump",        off = "airjump off" },
 		{ key = "chatlog",     text = "Chat Log",       on = "chatlog on",     off = "chatlog off" },
 		{ key = "antiafk",     text = "Anti AFK",       on = "antiafk on",     off = "antiafk off" },
 		{ key = "antikick",    text = "Anti Kick",      on = "antikick on",    off = "antikick off" },
@@ -2821,6 +3324,8 @@ local function buildUI()
 		{ key = "hipheight",   text = "Hip Height",   cmd = "hipheight", min = 0,  max = 50 },
 		{ key = "flySpeed",    text = "Fly Speed",    cmd = "flyspeed",  min = 0,  max = 500 },
 		{ key = "sprintSpeed", text = "Sprint Speed", cmd = "sprint",    min = 0,  max = 500 },
+		{ key = "dashForce",   text = "Dash Force",   cmd = "dash",      min = 10, max = 500 },
+		{ key = "airJumpMax",  text = "Air Jump Max", cmd = "airjump",   min = 0,  max = 50 },
 		{ key = "clickDelay",  text = "Click Delay",  cmd = "autoclick", min = 1,  max = 5000 },
 		{ key = "fov",         text = "FOV",          cmd = "fov",       min = 20, max = 120 },
 	}
@@ -2964,6 +3469,118 @@ local function buildUI()
 		trackGlobal(field.FocusLost:Connect(function(enter) if enter then fire() end end))
 		toggleWidgets["_num_" .. def.key] = { field = field, def = def }
 	end
+
+	-- =================== PLAYERS PAGE ===================
+	local pagePl = newPage()
+	tabs.players.page = pagePl
+	local plHeader = make("Frame", {
+		BackgroundTransparency = 1,
+		Size                   = UDim2.new(1, 0, 0, 32),
+		ZIndex                 = 14,
+		Parent                 = pagePl,
+	})
+	local plTitle = label(plHeader, "players in this server", 11, "semi", Theme.muted)
+	plTitle.Size   = UDim2.new(1, -90, 1, 0)
+	plTitle.ZIndex = 15
+	local plRefresh = make("TextButton", {
+		AutoButtonColor        = false,
+		BackgroundColor3       = Color3.fromRGB(0, 0, 0),
+		BackgroundTransparency = 0.4,
+		BorderSizePixel        = 0,
+		Font                   = Enum.Font.GothamBold,
+		Text                   = "REFRESH",
+		TextColor3             = Theme.accentBright,
+		TextSize               = 10,
+		AnchorPoint            = Vector2.new(1, 0.5),
+		Position               = UDim2.new(1, 0, 0.5, 0),
+		Size                   = UDim2.fromOffset(80, 24),
+		ZIndex                 = 15,
+		Parent                 = plHeader,
+	})
+	corner(plRefresh, 6)
+	stroke(plRefresh, 0.35, Theme.accent, 1)
+	local plList = makeList(pagePl, 38)
+	local renderPlayers
+	renderPlayers = function()
+		for _, c in plList:GetChildren() do
+			if c:IsA("Frame") then c:Destroy() end
+		end
+		local plrs = {}
+		for _, plr in Players:GetPlayers() do
+			if plr ~= LocalPlayer then table.insert(plrs, plr) end
+		end
+		local myHRP = getHRP()
+		table.sort(plrs, function(a, b)
+			if myHRP and a.Character and a.Character.PrimaryPart
+				and b.Character and b.Character.PrimaryPart then
+				local da = (a.Character.PrimaryPart.Position - myHRP.Position).Magnitude
+				local db = (b.Character.PrimaryPart.Position - myHRP.Position).Magnitude
+				return da < db
+			end
+			return a.Name < b.Name
+		end)
+		for i, plr in plrs do
+			local row = makeRow(plList, 54, i)
+			local nameLbl = label(row, plr.DisplayName, 13, "bold", Theme.accentBright)
+			nameLbl.Size   = UDim2.new(0, 170, 0, 16)
+			nameLbl.ZIndex = 16
+			local userLbl = label(row, "@" .. plr.Name, 10, nil, Theme.muted)
+			userLbl.Position = UDim2.fromOffset(0, 18)
+			userLbl.Size     = UDim2.new(0, 170, 0, 14)
+			userLbl.ZIndex   = 16
+			local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+			local infoText
+			if myHRP and plr.Character and plr.Character.PrimaryPart then
+				local dist = (plr.Character.PrimaryPart.Position - myHRP.Position).Magnitude
+				local hp = hum and ("%d hp"):format(math.floor(hum.Health)) or "? hp"
+				infoText = ("%s \u{00B7} %d studs"):format(hp, math.floor(dist))
+			else
+				infoText = "offscreen"
+			end
+			local infoLbl = label(row, infoText, 10, nil, Theme.dim)
+			infoLbl.Position = UDim2.fromOffset(0, 34)
+			infoLbl.Size     = UDim2.new(0, 220, 0, 14)
+			infoLbl.ZIndex   = 16
+			local function actBtn(text, xOff, cmd)
+				local b = make("TextButton", {
+					AutoButtonColor        = false,
+					BackgroundColor3       = Theme.accentDeep,
+					BackgroundTransparency = 0.3,
+					BorderSizePixel        = 0,
+					Font                   = Enum.Font.GothamBold,
+					Text                   = text,
+					TextColor3             = Theme.white,
+					TextSize               = 10,
+					AnchorPoint            = Vector2.new(1, 0.5),
+					Position               = UDim2.new(1, xOff, 0.5, 0),
+					Size                   = UDim2.fromOffset(44, 26),
+					ZIndex                 = 17,
+					Parent                 = row,
+				})
+				corner(b, 6)
+				stroke(b, 0.2, Theme.accentBright, 1)
+				trackGlobal(b.MouseEnter:Connect(function()
+					tween(b, 0.1, { BackgroundTransparency = 0.05 })
+				end))
+				trackGlobal(b.MouseLeave:Connect(function()
+					tween(b, 0.1, { BackgroundTransparency = 0.3 })
+				end))
+				trackGlobal(b.MouseButton1Click:Connect(function()
+					task.spawn(runLine, cmd .. " @" .. plr.UserId)
+				end))
+				return b
+			end
+			actBtn("TP",    -192, "tp")
+			actBtn("GOTO",  -144, "goto")
+			actBtn("SPEC",   -96, "spectate")
+			actBtn("FOLL",   -48, "follow")
+			actBtn("FLING",    0, "fling")
+		end
+	end
+	UI.renderPlayers = renderPlayers
+	trackGlobal(plRefresh.MouseButton1Click:Connect(renderPlayers))
+	trackGlobal(Players.PlayerAdded:Connect(function() task.wait(0.5); renderPlayers() end))
+	trackGlobal(Players.PlayerRemoving:Connect(function() task.defer(renderPlayers) end))
 
 	-- =================== CONSOLE PAGE ===================
 	local pageCon = newPage()
@@ -3333,7 +3950,14 @@ local function installKeybinds()
 			if UI.Gui then UI.setVisible(not State.uiVisible) end
 			return
 		end
-		-- User keybinds
+		-- modifier alone -> not a bound key
+		if UI.isModifierKC and UI.isModifierKC(i.KeyCode) then return end
+		-- Chord lookup (Ctrl/Shift/Alt+Key) then fall back to bare key
+		local chord = UI.buildChord and UI.buildChord(i.KeyCode)
+		if chord and State.keybinds[chord] then
+			task.spawn(runLine, State.keybinds[chord])
+			return
+		end
 		local name = (i.KeyCode and i.KeyCode.Name) or nil
 		if name and State.keybinds[name] then
 			task.spawn(runLine, State.keybinds[name])
