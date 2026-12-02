@@ -2657,6 +2657,217 @@ registerCommand({
 	usage = "exec <code>",
 	run = function(args) doExec(table.concat(args, " ")) end,
 })
+-- =============================================================================
+-- v4.5 additions: remote event logger / replay ("remote spy")
+-- =============================================================================
+State.toggles.remotespy  = false
+State.remoteLog          = {}
+State.remoteLogMax       = 250
+State.__rsNextId         = 1
+State.__rsHookInstalled  = false
+State.__rsHookPrev       = nil
+State.__rsFilter         = ""
+State.__rsIgnoreOwnCalls = true
+
+-- Safe one-line preview of any argument value ---------------------------
+local function argPreview(v, depth)
+	depth = depth or 0
+	if depth > 2 then return "..." end
+	local t = typeof(v)
+	if t == "string" then
+		local s = v
+		if #s > 48 then s = s:sub(1, 46) .. ".." end
+		return ('"%s"'):format(s)
+	elseif t == "number" or t == "boolean" or t == "nil" then
+		return tostring(v)
+	elseif t == "Instance" then
+		return ("%s(%s)"):format(v.ClassName, v.Name)
+	elseif t == "Vector3" then
+		return ("V3(%.1f, %.1f, %.1f)"):format(v.X, v.Y, v.Z)
+	elseif t == "Vector2" then
+		return ("V2(%.1f, %.1f)"):format(v.X, v.Y)
+	elseif t == "CFrame" then
+		local p = v.Position
+		return ("CF(%.1f, %.1f, %.1f)"):format(p.X, p.Y, p.Z)
+	elseif t == "Color3" then
+		return ("rgb(%d,%d,%d)"):format(
+			math.floor(v.R * 255), math.floor(v.G * 255), math.floor(v.B * 255))
+	elseif t == "EnumItem" then
+		return tostring(v)
+	elseif t == "table" then
+		local parts, n = {}, 0
+		for k, vv in pairs(v) do
+			n = n + 1
+			if n > 4 then table.insert(parts, "..."); break end
+			table.insert(parts, tostring(k) .. "=" .. argPreview(vv, depth + 1))
+		end
+		return "{" .. table.concat(parts, ", ") .. "}"
+	end
+	return "<" .. t .. ">"
+end
+
+local function fullPath(inst)
+	if not inst or typeof(inst) ~= "Instance" then return tostring(inst) end
+	local parts, p = {}, inst
+	while p and p ~= game do
+		table.insert(parts, 1, p.Name)
+		p = p.Parent
+	end
+	return "game." .. table.concat(parts, ".")
+end
+
+local function formatCall(remote, method, args)
+	local argStrs = {}
+	for i = 1, select("#", table.unpack(args)) do
+		table.insert(argStrs, argPreview(args[i]))
+	end
+	return ("%s:%s(%s)"):format(fullPath(remote), method, table.concat(argStrs, ", "))
+end
+
+-- Core: install the __namecall hook once --------------------------------
+local function installRemoteHook()
+	if State.__rsHookInstalled then return true end
+	if type(hookmetamethod) ~= "function"
+		or type(getrawmetatable) ~= "function"
+		or type(getnamecallmethod) ~= "function" then
+		return false, "executor lacks hookmetamethod / getrawmetatable / getnamecallmethod"
+	end
+	local nc = newcclosure or function(f) return f end
+	State.__rsHookPrev = hookmetamethod(game, "__namecall", nc(function(self, ...)
+		local method = getnamecallmethod()
+		if State.toggles.remotespy
+			and (method == "FireServer" or method == "InvokeServer")
+			and typeof(self) == "Instance" then
+			local fromExploit = (type(checkcaller) == "function") and checkcaller() or false
+			if not (fromExploit and State.__rsIgnoreOwnCalls) then
+				local filt = State.__rsFilter
+				local nameOK = (filt == "" or self.Name:lower():find(filt:lower(), 1, true))
+				if nameOK then
+					local args = { ... }
+					args.n = select("#", ...)
+					local entry = {
+						id     = State.__rsNextId,
+						remote = self,
+						method = method,
+						args   = args,
+						time   = tick(),
+					}
+					State.__rsNextId = State.__rsNextId + 1
+					entry.text = formatCall(self, method, args)
+					table.insert(State.remoteLog, entry)
+					while #State.remoteLog > State.remoteLogMax do
+						table.remove(State.remoteLog, 1)
+					end
+					if UI.markRemoteLogDirty then UI.markRemoteLogDirty() end
+				end
+			end
+		end
+		return State.__rsHookPrev(self, ...)
+	end))
+	State.__rsHookInstalled = true
+	return true
+end
+
+local function setRemoteSpy(on)
+	if on and not State.__rsHookInstalled then
+		local ok, why = installRemoteHook()
+		if not ok then
+			err("remotespy: " .. tostring(why))
+			State.toggles.remotespy = false
+			return
+		end
+	end
+	State.toggles.remotespy = on
+	if on then
+		okMsg("remotespy on \u{00B7} open the REMOTES tab to see calls")
+	else
+		info("remotespy off (hook remains; just not logging)")
+	end
+end
+
+local function replayLog(idArg, times)
+	local id = tonumber(idArg)
+	if not id then err("usage: replay <id> [times]"); return end
+	local n = math.max(1, math.min(50, tonumber(times) or 1))
+	local entry
+	for _, e in State.remoteLog do
+		if e.id == id then entry = e; break end
+	end
+	if not entry then err("no log entry with id " .. id); return end
+	if not entry.remote or not entry.remote.Parent then
+		err("the remote no longer exists")
+		return
+	end
+	local args = entry.args
+	local argN = args.n or #args
+	local succ, failcount = 0, 0
+	for i = 1, n do
+		local ok, resp = pcall(function()
+			if entry.method == "FireServer" then
+				entry.remote:FireServer(table.unpack(args, 1, argN))
+				return nil
+			else
+				return entry.remote:InvokeServer(table.unpack(args, 1, argN))
+			end
+		end)
+		if ok then
+			succ = succ + 1
+			if resp ~= nil and n == 1 then
+				pushOutput("info", "  -> " .. argPreview(resp))
+			end
+		else
+			failcount = failcount + 1
+			if n == 1 then err("replay failed: " .. tostring(resp)) end
+		end
+		if n > 1 then task.wait(0.05) end
+	end
+	if n > 1 then
+		okMsg(("replayed #%d x%d \u{00B7} %d ok, %d fail"):format(id, n, succ, failcount))
+	elseif succ == 1 then
+		okMsg(("replayed #%d (%s)"):format(id, entry.method))
+	end
+end
+
+local function clearRemoteLog()
+	State.remoteLog = {}
+	if UI.renderRemoteLog then UI.renderRemoteLog() end
+	okMsg("remote log cleared")
+end
+
+local function setLogFilter(text)
+	State.__rsFilter = text or ""
+	if State.__rsFilter == "" then
+		info("log filter cleared")
+	else
+		okMsg("log filter: " .. State.__rsFilter)
+	end
+	if UI.renderRemoteLog then UI.renderRemoteLog() end
+end
+
+-- Command registrations --------------------------------------------------
+registerCommand({
+	names = { "remotespy", "rspy", "eventlog" },
+	desc  = "log every FireServer / InvokeServer call",
+	usage = "remotespy [on|off]",
+	run = function(args) setRemoteSpy(parseBool(args[1], State.toggles.remotespy)) end,
+})
+registerCommand({
+	names = { "replay", "fire" },
+	desc  = "replay a logged remote call by id (optionally N times)",
+	usage = "replay <id> [times]",
+	run = function(args) replayLog(args[1], args[2]) end,
+})
+registerCommand({
+	names = { "clearlog", "clearspy" },
+	desc  = "clear the remote log",
+	run = function() clearRemoteLog() end,
+})
+registerCommand({
+	names = { "logfilter", "spyfilter" },
+	desc  = "only log remotes whose name matches <text> (blank = all)",
+	usage = "logfilter [text]",
+	run = function(args) setLogFilter(table.concat(args, " ")) end,
+})
 registerCommand({
 	names = { "quit", "exit", "unload" }, desc = "unload the admin script",
 	run = function() if Env.__PA_ADMIN_SHUTDOWN then Env.__PA_ADMIN_SHUTDOWN() end end,
@@ -2838,12 +3049,13 @@ local function buildUI()
 
 	local tabs       = {}
 	local currentTab = "commands"
-	local tabOrder   = { "commands", "keybinds", "toggles", "players", "console" }
+	local tabOrder   = { "commands", "keybinds", "toggles", "players", "remotes", "console" }
 	local tabInfo    = {
 		commands = { "COMMANDS", "\u{25BA}" },
 		keybinds = { "KEYBINDS", "\u{229E}" },
 		toggles  = { "TOGGLES",  "\u{25C9}" },
 		players  = { "PLAYERS",  "\u{2318}" },
+		remotes  = { "REMOTES",  "\u{21AA}" },
 		console  = { "CONSOLE",  "\u{25B8}" },
 	}
 
@@ -2860,6 +3072,10 @@ local function buildUI()
 			data.iconLbl.TextColor3 = active and Theme.accentBright or Theme.dim
 		end
 		if key == "players" and UI.renderPlayers then UI.renderPlayers() end
+		if key == "remotes" then
+			if UI.renderRemoteLog then UI.renderRemoteLog() end
+			if UI.__paintSpyBtn    then UI.__paintSpyBtn() end
+		end
 	end
 	UI.showTab = showTab
 
@@ -3581,6 +3797,215 @@ local function buildUI()
 	trackGlobal(plRefresh.MouseButton1Click:Connect(renderPlayers))
 	trackGlobal(Players.PlayerAdded:Connect(function() task.wait(0.5); renderPlayers() end))
 	trackGlobal(Players.PlayerRemoving:Connect(function() task.defer(renderPlayers) end))
+
+	-- =================== REMOTES PAGE ===================
+	local pageRs = newPage()
+	tabs.remotes.page = pageRs
+	local rsHeader = make("Frame", {
+		BackgroundTransparency = 1,
+		Size                   = UDim2.new(1, 0, 0, 68),
+		ZIndex                 = 14,
+		Parent                 = pageRs,
+	})
+	-- top row: toggle + clear
+	local rsToggleBtn = make("TextButton", {
+		AutoButtonColor        = false,
+		BackgroundColor3       = Color3.fromRGB(0, 0, 0),
+		BackgroundTransparency = 0.4,
+		BorderSizePixel        = 0,
+		Font                   = Enum.Font.GothamBold,
+		Text                   = "SPY: OFF",
+		TextColor3             = Theme.muted,
+		TextSize               = 10,
+		Position               = UDim2.fromOffset(0, 0),
+		Size                   = UDim2.fromOffset(110, 28),
+		ZIndex                 = 15,
+		Parent                 = rsHeader,
+	})
+	corner(rsToggleBtn, 6)
+	local rsToggleStroke = stroke(rsToggleBtn, 0.4, Theme.stroke, 1)
+	local function paintSpyBtn()
+		if State.toggles.remotespy then
+			rsToggleBtn.Text = "SPY: ON"
+			rsToggleBtn.TextColor3 = Theme.white
+			rsToggleBtn.BackgroundColor3 = Theme.accentDeep
+			rsToggleBtn.BackgroundTransparency = 0.1
+			rsToggleStroke.Color = Theme.accent
+		else
+			rsToggleBtn.Text = "SPY: OFF"
+			rsToggleBtn.TextColor3 = Theme.muted
+			rsToggleBtn.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+			rsToggleBtn.BackgroundTransparency = 0.4
+			rsToggleStroke.Color = Theme.stroke
+		end
+	end
+	paintSpyBtn()
+	trackGlobal(rsToggleBtn.MouseButton1Click:Connect(function()
+		task.spawn(runLine, State.toggles.remotespy and "remotespy off" or "remotespy on")
+		task.wait(0.05)
+		paintSpyBtn()
+	end))
+
+	local rsClearBtn = make("TextButton", {
+		AutoButtonColor        = false,
+		BackgroundColor3       = Color3.fromRGB(0, 0, 0),
+		BackgroundTransparency = 0.4,
+		BorderSizePixel        = 0,
+		Font                   = Enum.Font.GothamBold,
+		Text                   = "CLEAR",
+		TextColor3             = Theme.danger,
+		TextSize               = 10,
+		AnchorPoint            = Vector2.new(1, 0),
+		Position               = UDim2.new(1, 0, 0, 0),
+		Size                   = UDim2.fromOffset(90, 28),
+		ZIndex                 = 15,
+		Parent                 = rsHeader,
+	})
+	corner(rsClearBtn, 6)
+	stroke(rsClearBtn, 0.35, Theme.danger, 1)
+	trackGlobal(rsClearBtn.MouseButton1Click:Connect(function()
+		task.spawn(runLine, "clearlog")
+	end))
+
+	-- filter row
+	local rsFilterFrame = make("Frame", {
+		BackgroundColor3       = Color3.fromRGB(0, 0, 0),
+		BackgroundTransparency = 0.4,
+		BorderSizePixel        = 0,
+		Position               = UDim2.fromOffset(0, 36),
+		Size                   = UDim2.new(1, 0, 0, 28),
+		ZIndex                 = 15,
+		Parent                 = rsHeader,
+	})
+	corner(rsFilterFrame, 6)
+	local rsFilterStroke = stroke(rsFilterFrame, 0.4, Theme.stroke, 1)
+	padding(rsFilterFrame, 10, 10, 0, 0)
+	local rsFilterIcon = label(rsFilterFrame, "\u{2315}", 12, "semi", Theme.accentBright)
+	rsFilterIcon.Size   = UDim2.new(0, 16, 1, 0)
+	rsFilterIcon.ZIndex = 16
+	local rsFilterBox = make("TextBox", {
+		BackgroundTransparency = 1,
+		BorderSizePixel        = 0,
+		ClearTextOnFocus       = false,
+		Font                   = Enum.Font.Gotham,
+		PlaceholderColor3      = Theme.dim,
+		PlaceholderText        = "filter by remote name (blank = all)...",
+		Text                   = "",
+		TextColor3             = Theme.text,
+		TextSize               = 11,
+		TextXAlignment         = Enum.TextXAlignment.Left,
+		Position               = UDim2.fromOffset(24, 0),
+		Size                   = UDim2.new(1, -24, 1, 0),
+		ZIndex                 = 16,
+		Parent                 = rsFilterFrame,
+	})
+	trackGlobal(rsFilterBox.Focused:Connect(function()
+		tween(rsFilterStroke, 0.1, { Color = Theme.accentBright, Transparency = 0.1 })
+	end))
+	trackGlobal(rsFilterBox.FocusLost:Connect(function()
+		tween(rsFilterStroke, 0.1, { Color = Theme.stroke, Transparency = 0.4 })
+		State.__rsFilter = rsFilterBox.Text or ""
+		if UI.renderRemoteLog then UI.renderRemoteLog() end
+	end))
+
+	local rsList = makeList(pageRs, 74)
+	local rsDirty = false
+	function UI.markRemoteLogDirty()
+		if rsDirty then return end
+		rsDirty = true
+		task.delay(0.15, function()
+			rsDirty = false
+			if UI.renderRemoteLog and currentTab == "remotes" then UI.renderRemoteLog() end
+		end)
+	end
+
+	local function makeReplayBtn(parent, text, xOff, width, id, times)
+		local b = make("TextButton", {
+			AutoButtonColor        = false,
+			BackgroundColor3       = Theme.accentDeep,
+			BackgroundTransparency = 0.25,
+			BorderSizePixel        = 0,
+			Font                   = Enum.Font.GothamBold,
+			Text                   = text,
+			TextColor3             = Theme.white,
+			TextSize               = 10,
+			AnchorPoint            = Vector2.new(1, 0.5),
+			Position               = UDim2.new(1, xOff, 0.5, 0),
+			Size                   = UDim2.fromOffset(width, 26),
+			ZIndex                 = 17,
+			Parent                 = parent,
+		})
+		corner(b, 6)
+		stroke(b, 0.2, Theme.accentBright, 1)
+		trackGlobal(b.MouseEnter:Connect(function()
+			tween(b, 0.1, { BackgroundTransparency = 0.05 })
+		end))
+		trackGlobal(b.MouseLeave:Connect(function()
+			tween(b, 0.1, { BackgroundTransparency = 0.25 })
+		end))
+		trackGlobal(b.MouseButton1Click:Connect(function()
+			task.spawn(runLine, ("replay %d %d"):format(id, times))
+		end))
+		return b
+	end
+
+	function UI.renderRemoteLog()
+		for _, c in rsList:GetChildren() do
+			if c:IsA("Frame") then c:Destroy() end
+		end
+		if #State.remoteLog == 0 then
+			local empty = make("TextLabel", {
+				BackgroundTransparency = 1,
+				Font                   = Enum.Font.Gotham,
+				Text                   = "(no remote calls logged yet \u{2014} toggle SPY on, then do the quest once)",
+				TextColor3             = Theme.dim,
+				TextSize               = 11,
+				TextXAlignment         = Enum.TextXAlignment.Center,
+				Size                   = UDim2.new(1, -6, 0, 40),
+				LayoutOrder            = 1,
+				ZIndex                 = 15,
+				Parent                 = rsList,
+			})
+			-- TextLabels inside rsList aren't Frame-type; they survive the next clear.
+			-- Clean them up on next render by filtering TextLabels too:
+			-- (handled by also destroying TextLabels at top of this function)
+			return
+		end
+		-- show newest first
+		local total = #State.remoteLog
+		for i = total, 1, -1 do
+			local entry = State.remoteLog[i]
+			local order = total - i + 1
+			local row = makeRow(rsList, 56, order)
+			local idLbl = label(row,
+				("#%d \u{00B7} %s \u{00B7} %s"):format(
+					entry.id, entry.method,
+					entry.remote and entry.remote.Parent and entry.remote.Name or "<gone>"),
+				12, "bold", Theme.accentBright)
+			idLbl.Size   = UDim2.new(1, -170, 0, 16)
+			idLbl.ZIndex = 16
+			local bodyLbl = label(row, entry.text or "", 10, nil, Theme.muted)
+			bodyLbl.Font     = Enum.Font.Code
+			bodyLbl.Position = UDim2.fromOffset(0, 20)
+			bodyLbl.Size     = UDim2.new(1, -170, 0, 30)
+			bodyLbl.ZIndex   = 16
+			bodyLbl.TextWrapped = true
+			bodyLbl.TextYAlignment = Enum.TextYAlignment.Top
+			makeReplayBtn(row, "x5",     0, 36, entry.id, 5)
+			makeReplayBtn(row, "REPLAY", -40, 84, entry.id, 1)
+		end
+	end
+
+	-- Also wipe stray labels from the empty-state render:
+	local baseRender = UI.renderRemoteLog
+	function UI.renderRemoteLog()
+		for _, c in rsList:GetChildren() do
+			if c:IsA("Frame") or c:IsA("TextLabel") then c:Destroy() end
+		end
+		baseRender()
+	end
+	UI.__paintSpyBtn = paintSpyBtn
+	paintSpyBtn()
 
 	-- =================== CONSOLE PAGE ===================
 	local pageCon = newPage()
