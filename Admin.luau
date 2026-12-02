@@ -2947,6 +2947,709 @@ registerCommand({
 	usage = "logfilter [text]",
 	run = function(args) setLogFilter(table.concat(args, " ")) end,
 })
+-- =============================================================================
+-- v6 additions: ESP+ (box, skeleton, names, HP, team colors, offscreen arrows),
+-- aimbot (camera, FOV circle), crosshair
+-- =============================================================================
+State.toggles.esp_box       = false
+State.toggles.esp_corner    = false
+State.toggles.esp_skeleton  = false
+State.toggles.esp_name      = false
+State.toggles.esp_dist      = false
+State.toggles.esp_hp        = false
+State.toggles.esp_offscreen = false
+State.toggles.esp_teamonly  = false  -- only draw enemies
+State.toggles.aimbot        = false
+State.toggles.aim_fovcircle = false
+State.toggles.crosshair     = false
+
+State.numbers.espMaxDist      = State.numbers.espMaxDist      or 2000
+State.numbers.espHz           = State.numbers.espHz           or 30
+State.numbers.aimFOV          = State.numbers.aimFOV          or 160
+State.numbers.aimSmoothness   = State.numbers.aimSmoothness   or 0.12
+State.numbers.aimTurnSpeed    = State.numbers.aimTurnSpeed    or 240
+State.numbers.crosshairSize   = State.numbers.crosshairSize   or 6
+State.numbers.skeletonThickness = State.numbers.skeletonThickness or 1
+
+State.aimActivation  = State.aimActivation  or "rightclick"  -- rightclick | hold | toggle
+State.aimTargetPart  = State.aimTargetPart  or "Head"
+State.aimKey         = State.aimKey         or Enum.KeyCode.E
+
+State.espColors = State.espColors or {
+	enemy   = Color3.fromRGB(255, 80, 100),
+	team    = Color3.fromRGB(100, 170, 255),
+	target  = Color3.fromRGB(100, 250, 150),
+	name    = Color3.fromRGB(255, 255, 255),
+	skeleton= Color3.fromRGB(255, 255, 255),
+	cross   = Color3.fromRGB(255, 255, 255),
+}
+
+local function hasDraw()
+	return type(Drawing) == "table" and type(Drawing.new) == "function"
+end
+
+-- =============================================================================
+-- Skeleton bone definitions (R15 + R6 fallback)
+-- =============================================================================
+local BONES_R15 = {
+	{ "Head", "UpperTorso" },
+	{ "UpperTorso", "LowerTorso" },
+	{ "UpperTorso", "LeftUpperArm" },  { "LeftUpperArm", "LeftLowerArm" },  { "LeftLowerArm", "LeftHand" },
+	{ "UpperTorso", "RightUpperArm" }, { "RightUpperArm", "RightLowerArm" },{ "RightLowerArm", "RightHand" },
+	{ "LowerTorso", "LeftUpperLeg" },  { "LeftUpperLeg", "LeftLowerLeg" },  { "LeftLowerLeg", "LeftFoot" },
+	{ "LowerTorso", "RightUpperLeg" }, { "RightUpperLeg", "RightLowerLeg" },{ "RightLowerLeg", "RightFoot" },
+}
+local BONES_R6 = {
+	{ "Head", "Torso" },
+	{ "Torso", "Left Arm" }, { "Torso", "Right Arm" },
+	{ "Torso", "Left Leg" }, { "Torso", "Right Leg" },
+}
+local function bonesFor(char)
+	if char:FindFirstChild("UpperTorso") then return BONES_R15 end
+	return BONES_R6
+end
+
+-- =============================================================================
+-- ESP bundle per player
+-- =============================================================================
+local espBundle = {}
+
+-- Clean up a departing player's drawings so they don't leak across sessions.
+-- (destroyBundle is defined a few lines below; trackGlobal ties this to the
+--  script's dropAll on shutdown.)
+
+local function mkDraw(kind)
+	if not hasDraw() then return nil end
+	local d = Drawing.new(kind)
+	d.Visible = false
+	d.Transparency = 1
+	return d
+end
+
+local function newBundle()
+	if not hasDraw() then return nil end
+	local b = {
+		box         = mkDraw("Square"),
+		cornerLines = {},  -- 8 small segments
+		skeleton    = {},  -- lazy, one Line per bone
+		nameText    = mkDraw("Text"),
+		distText    = mkDraw("Text"),
+		hpBg        = mkDraw("Square"),
+		hpFg        = mkDraw("Square"),
+		offscreen   = mkDraw("Triangle"),
+	}
+	if b.box then b.box.Thickness = 1; b.box.Filled = false end
+	if b.nameText then
+		b.nameText.Size   = 13
+		b.nameText.Center = true
+		b.nameText.Outline= true
+		b.nameText.Font   = 2
+	end
+	if b.distText then
+		b.distText.Size   = 12
+		b.distText.Center = true
+		b.distText.Outline= true
+		b.distText.Font   = 2
+	end
+	if b.hpBg then b.hpBg.Filled = true end
+	if b.hpFg then b.hpFg.Filled = true end
+	if b.offscreen then b.offscreen.Filled = true end
+	for i = 1, 8 do
+		b.cornerLines[i] = mkDraw("Line")
+		if b.cornerLines[i] then b.cornerLines[i].Thickness = 1 end
+	end
+	return b
+end
+
+local function hideBundle(b)
+	if not b then return end
+	if b.box then b.box.Visible = false end
+	for _, l in ipairs(b.cornerLines or {}) do if l then l.Visible = false end end
+	for _, l in ipairs(b.skeleton  or {}) do if l then l.Visible = false end end
+	if b.nameText  then b.nameText.Visible  = false end
+	if b.distText  then b.distText.Visible  = false end
+	if b.hpBg      then b.hpBg.Visible      = false end
+	if b.hpFg      then b.hpFg.Visible      = false end
+	if b.offscreen then b.offscreen.Visible = false end
+end
+
+local function destroyBundle(b)
+	if not b then return end
+	local function kill(x) if x then pcall(function() x:Remove() end) end end
+	kill(b.box); kill(b.nameText); kill(b.distText)
+	kill(b.hpBg); kill(b.hpFg); kill(b.offscreen)
+	for _, l in ipairs(b.cornerLines or {}) do kill(l) end
+	for _, l in ipairs(b.skeleton  or {}) do kill(l) end
+end
+
+local function clearAllBundles()
+	for plr, b in pairs(espBundle) do destroyBundle(b) end
+	espBundle = {}
+end
+
+local function ensureBundle(plr)
+	if espBundle[plr] then return espBundle[plr] end
+	espBundle[plr] = newBundle()
+	return espBundle[plr]
+end
+
+-- Free a departing player's drawings so they don't accumulate across joins.
+trackGlobal(Players.PlayerRemoving:Connect(function(plr)
+	local b = espBundle[plr]
+	if b then
+		destroyBundle(b)
+		espBundle[plr] = nil
+	end
+end))
+
+-- =============================================================================
+-- Per-player color: enemy / team / target
+-- =============================================================================
+local function colorFor(plr)
+	local myTeam = LocalPlayer.Team
+	if myTeam and plr.Team and plr.Team == myTeam then
+		return State.espColors.team
+	end
+	return State.espColors.enemy
+end
+
+-- =============================================================================
+-- Skeleton drawing
+-- =============================================================================
+local function drawSkeleton(bundle, char, cam, color)
+	local bones = bonesFor(char)
+	local need = #bones
+	-- lazily build lines
+	for i = 1, need do
+		if not bundle.skeleton[i] then
+			bundle.skeleton[i] = mkDraw("Line")
+			if bundle.skeleton[i] then
+				bundle.skeleton[i].Thickness = State.numbers.skeletonThickness
+			end
+		end
+	end
+	-- hide extras
+	for i = need + 1, #bundle.skeleton do
+		if bundle.skeleton[i] then bundle.skeleton[i].Visible = false end
+	end
+	for i, pair in ipairs(bones) do
+		local p1 = char:FindFirstChild(pair[1])
+		local p2 = char:FindFirstChild(pair[2])
+		local line = bundle.skeleton[i]
+		if line and p1 and p2 then
+			local v1 = cam:WorldToViewportPoint(p1.Position)
+			local v2 = cam:WorldToViewportPoint(p2.Position)
+			if v1.Z > 0 and v2.Z > 0 then
+				line.From      = Vector2.new(v1.X, v1.Y)
+				line.To        = Vector2.new(v2.X, v2.Y)
+				line.Color     = color
+				line.Thickness = State.numbers.skeletonThickness
+				line.Visible   = true
+			else
+				line.Visible = false
+			end
+		elseif line then
+			line.Visible = false
+		end
+	end
+end
+
+-- =============================================================================
+-- Corner-box (4 L-shaped corners instead of full rectangle)
+-- =============================================================================
+local function drawCornerBox(bundle, x, y, w, h, color)
+	local cl = w * 0.22 -- corner leg length
+	-- 8 lines: 2 per corner (horizontal + vertical leg)
+	local segs = {
+		{ Vector2.new(x,     y),     Vector2.new(x+cl,  y) },     -- TL horiz
+		{ Vector2.new(x,     y),     Vector2.new(x,     y+cl) },  -- TL vert
+		{ Vector2.new(x+w,   y),     Vector2.new(x+w-cl,y) },     -- TR horiz
+		{ Vector2.new(x+w,   y),     Vector2.new(x+w,   y+cl) },  -- TR vert
+		{ Vector2.new(x,     y+h),   Vector2.new(x+cl,  y+h) },   -- BL horiz
+		{ Vector2.new(x,     y+h),   Vector2.new(x,     y+h-cl) },-- BL vert
+		{ Vector2.new(x+w,   y+h),   Vector2.new(x+w-cl,y+h) },   -- BR horiz
+		{ Vector2.new(x+w,   y+h),   Vector2.new(x+w,   y+h-cl) },-- BR vert
+	}
+	for i, s in ipairs(segs) do
+		local ln = bundle.cornerLines[i]
+		if ln then
+			ln.From      = s[1]
+			ln.To        = s[2]
+			ln.Color     = color
+			ln.Thickness = 1
+			ln.Visible   = true
+		end
+	end
+end
+
+-- =============================================================================
+-- Off-screen arrow (triangle at viewport edge pointing toward player)
+-- =============================================================================
+local function drawOffscreenArrow(bundle, cam, worldPos, color)
+	if not bundle.offscreen then return end
+	local vp = cam.ViewportSize
+	local cx, cy = vp.X / 2, vp.Y / 2
+	local sp = cam:WorldToViewportPoint(worldPos)
+	-- sp.Z is the signed depth: positive in front of the camera, negative behind.
+	local dx, dy
+	if sp.Z > 0 then
+		dx = sp.X - cx; dy = sp.Y - cy
+	else
+		-- behind camera: flip direction
+		dx = cx - sp.X; dy = cy - sp.Y
+	end
+	local len = math.sqrt(dx*dx + dy*dy)
+	if len < 0.001 then return end
+	local nx, ny = dx / len, dy / len
+	local r = math.min(cx, cy) - 40
+	local ax, ay = cx + nx * r, cy + ny * r
+	-- triangle pointing outward
+	local size = 10
+	local perpX, perpY = -ny, nx
+	bundle.offscreen.PointA = Vector2.new(ax + nx * size,        ay + ny * size)
+	bundle.offscreen.PointB = Vector2.new(ax - nx * size + perpX * size * 0.7,
+	                                      ay - ny * size + perpY * size * 0.7)
+	bundle.offscreen.PointC = Vector2.new(ax - nx * size - perpX * size * 0.7,
+	                                      ay - ny * size - perpY * size * 0.7)
+	bundle.offscreen.Color  = color
+	bundle.offscreen.Visible = true
+end
+
+-- =============================================================================
+-- Central ESP update loop
+-- =============================================================================
+local function anyEspOn()
+	return State.toggles.esp_box or State.toggles.esp_corner
+	    or State.toggles.esp_skeleton or State.toggles.esp_name
+	    or State.toggles.esp_dist or State.toggles.esp_hp
+	    or State.toggles.esp_offscreen
+end
+
+local function startEspPlusLoop()
+	stopLoop("esp_plus")
+	startLoop("esp_plus", function()
+		if not hasDraw() then return end
+		local cam = Workspace.CurrentCamera
+		if not cam then return end
+		local myHRP = getHRP()
+		for _, plr in Players:GetPlayers() do
+			if plr == LocalPlayer then continue end
+			local b = ensureBundle(plr)
+			if not b then continue end
+			local char = plr.Character
+			if not char then hideBundle(b); continue end
+			local hrp = char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart
+			if not hrp then hideBundle(b); continue end
+
+			-- dead-player filter: don't draw ESP on corpses
+			local hum0 = char:FindFirstChildOfClass("Humanoid")
+			if hum0 and hum0.Health <= 0 then hideBundle(b); continue end
+
+			-- team filter
+			if State.toggles.esp_teamonly and plr.Team
+				and LocalPlayer.Team and plr.Team == LocalPlayer.Team then
+				hideBundle(b); continue
+			end
+
+			-- distance filter
+			local dist = 0
+			if myHRP then
+				dist = (hrp.Position - myHRP.Position).Magnitude
+				if dist > State.numbers.espMaxDist then
+					hideBundle(b); continue
+				end
+			end
+
+			local color = colorFor(plr)
+
+			-- bounding box: screen-project head top and foot bottom
+			local head = char:FindFirstChild("Head")
+			local foot = char:FindFirstChild("LeftFoot") or char:FindFirstChild("RightFoot")
+			           or char:FindFirstChild("Left Leg") or char:FindFirstChild("Right Leg")
+			           or char:FindFirstChild("HumanoidRootPart")
+			local onScreen = false
+			local cx, cy, boxW, boxH, screenTopY
+			if head and foot then
+				local topWorld = head.Position + Vector3.new(0, 0.8, 0)
+				local botWorld = foot.Position - Vector3.new(0, 1.0, 0)
+				local topS = cam:WorldToViewportPoint(topWorld)
+				local botS = cam:WorldToViewportPoint(botWorld)
+				-- Use Z > 0 (in front of camera) instead of the OnScreen flag:
+				-- the projected X/Y stays valid even when the point lies outside
+				-- the viewport rectangle, so partially-visible players still get
+				-- drawn instead of being wrongly flagged off-screen.
+				onScreen = topS.Z > 0 and botS.Z > 0
+				if onScreen then
+					boxH    = math.abs(botS.Y - topS.Y)
+					boxW    = boxH * 0.55
+					cx      = (topS.X + botS.X) * 0.5
+					cy      = (topS.Y + botS.Y) * 0.5
+					screenTopY = math.min(topS.Y, botS.Y)
+				end
+			end
+
+			-- box
+			if State.toggles.esp_box and onScreen then
+				b.box.Position  = Vector2.new(cx - boxW / 2, screenTopY)
+				b.box.Size      = Vector2.new(boxW, boxH)
+				b.box.Color     = color
+				b.box.Thickness = 1
+				b.box.Filled    = false
+				b.box.Visible   = true
+			else
+				if b.box then b.box.Visible = false end
+			end
+
+			-- corner box
+			if State.toggles.esp_corner and onScreen then
+				drawCornerBox(b, cx - boxW / 2, screenTopY, boxW, boxH, color)
+			else
+				for _, ln in ipairs(b.cornerLines) do
+					if ln then ln.Visible = false end
+				end
+			end
+
+			-- name label
+			if State.toggles.esp_name and onScreen then
+				b.nameText.Position = Vector2.new(cx, screenTopY - 16)
+				b.nameText.Color    = State.espColors.name
+				b.nameText.Text     = plr.DisplayName
+				b.nameText.Visible  = true
+			else
+				if b.nameText then b.nameText.Visible = false end
+			end
+
+			-- distance label
+			if State.toggles.esp_dist and onScreen then
+				b.distText.Position = Vector2.new(cx, screenTopY + boxH + 2)
+				b.distText.Color    = State.espColors.name
+				b.distText.Text     = ("%d studs"):format(math.floor(dist))
+				b.distText.Visible  = true
+			else
+				if b.distText then b.distText.Visible = false end
+			end
+
+			-- health bar (vertical, left side of box)
+			if State.toggles.esp_hp and onScreen then
+				local hum = char:FindFirstChildOfClass("Humanoid")
+				if hum then
+					local pct = math.clamp(hum.Health / math.max(1, hum.MaxHealth), 0, 1)
+					local bx  = cx - boxW / 2 - 6
+					b.hpBg.Position = Vector2.new(bx, screenTopY)
+					b.hpBg.Size     = Vector2.new(3, boxH)
+					b.hpBg.Color    = Color3.fromRGB(0, 0, 0)
+					b.hpBg.Visible  = true
+					b.hpFg.Position = Vector2.new(bx, screenTopY + boxH * (1 - pct))
+					b.hpFg.Size     = Vector2.new(3, boxH * pct)
+					b.hpFg.Color    = Color3.fromRGB(255, 70, 70):Lerp(Color3.fromRGB(100, 255, 120), pct)
+					b.hpFg.Visible  = true
+				else
+					b.hpBg.Visible = false; b.hpFg.Visible = false
+				end
+			else
+				if b.hpBg then b.hpBg.Visible = false end
+				if b.hpFg then b.hpFg.Visible = false end
+			end
+
+			-- skeleton
+			if State.toggles.esp_skeleton then
+				drawSkeleton(b, char, cam, State.espColors.skeleton)
+			else
+				for _, ln in ipairs(b.skeleton or {}) do
+					if ln then ln.Visible = false end
+				end
+			end
+
+			-- offscreen arrow
+			if State.toggles.esp_offscreen and not onScreen then
+				drawOffscreenArrow(b, cam, hrp.Position, color)
+			else
+				if b.offscreen then b.offscreen.Visible = false end
+			end
+		end
+	end, State.numbers.espHz)
+end
+
+-- =============================================================================
+-- Toggle helpers
+-- =============================================================================
+local function espPlusEnsure()
+	if anyEspOn() then startEspPlusLoop() else stopLoop("esp_plus") end
+	if not anyEspOn() then
+		for _, b in pairs(espBundle) do hideBundle(b) end
+	end
+end
+
+local function setEspBox(on)       State.toggles.esp_box = on;       espPlusEnsure() end
+local function setEspCorner(on)    State.toggles.esp_corner = on;    espPlusEnsure() end
+local function setEspSkel(on)      State.toggles.esp_skeleton = on;  espPlusEnsure() end
+local function setEspName(on)      State.toggles.esp_name = on;      espPlusEnsure() end
+local function setEspDist(on)      State.toggles.esp_dist = on;      espPlusEnsure() end
+local function setEspHp(on)        State.toggles.esp_hp = on;        espPlusEnsure() end
+local function setEspOffscreen(on) State.toggles.esp_offscreen = on; espPlusEnsure() end
+local function setEspTeamOnly(on)  State.toggles.esp_teamonly = on end
+
+-- =============================================================================
+-- Crosshair (center-of-screen cross or dot)
+-- =============================================================================
+local crossLines  -- { up, down, left, right }
+local function clearCrosshair()
+	if crossLines then
+		for _, l in pairs(crossLines) do pcall(function() l:Remove() end) end
+		crossLines = nil
+	end
+end
+local function setCrosshair(on)
+	State.toggles.crosshair = on
+	stopLoop("crosshair")
+	clearCrosshair()
+	if not on then return end
+	if not hasDraw() then
+		err("crosshair: Drawing API not available")
+		State.toggles.crosshair = false
+		return
+	end
+	crossLines = { up = Drawing.new("Line"), down = Drawing.new("Line"),
+	               left = Drawing.new("Line"), right = Drawing.new("Line") }
+	for _, l in pairs(crossLines) do
+		l.Thickness   = 1
+		l.Transparency = 1
+		l.Color       = State.espColors.cross
+		l.Visible     = true
+	end
+	startLoop("crosshair", function()
+		local cam = Workspace.CurrentCamera
+		if not cam then return end
+		local vp = cam.ViewportSize
+		local cx, cy = vp.X / 2, vp.Y / 2
+		local s = State.numbers.crosshairSize
+		crossLines.up.From    = Vector2.new(cx, cy - s - 2); crossLines.up.To    = Vector2.new(cx, cy - 2)
+		crossLines.down.From  = Vector2.new(cx, cy + 2);     crossLines.down.To  = Vector2.new(cx, cy + s + 2)
+		crossLines.left.From  = Vector2.new(cx - s - 2, cy); crossLines.left.To  = Vector2.new(cx - 2, cy)
+		crossLines.right.From = Vector2.new(cx + 2, cy);     crossLines.right.To = Vector2.new(cx + s + 2, cy)
+		for _, l in pairs(crossLines) do l.Color = State.espColors.cross end
+	end, 60)
+end
+
+-- =============================================================================
+-- Aimbot (camera-based, FOV-limited)
+-- =============================================================================
+local aimFovCircle
+local function clearFovCircle()
+	if aimFovCircle then pcall(function() aimFovCircle:Remove() end); aimFovCircle = nil end
+end
+local function setFovCircle(on)
+	State.toggles.aim_fovcircle = on
+	stopLoop("aim_fov")
+	clearFovCircle()
+	if not on then return end
+	if not hasDraw() then
+		err("fov circle: Drawing API not available")
+		State.toggles.aim_fovcircle = false
+		return
+	end
+	aimFovCircle = Drawing.new("Circle")
+	aimFovCircle.Thickness    = 1
+	aimFovCircle.NumSides     = 64
+	aimFovCircle.Filled       = false
+	aimFovCircle.Color        = Color3.fromRGB(190, 160, 250)
+	aimFovCircle.Transparency = 0.6
+	aimFovCircle.Visible      = true
+	startLoop("aim_fov", function()
+		local cam = Workspace.CurrentCamera
+		if not cam or not aimFovCircle then return end
+		local vp = cam.ViewportSize
+		aimFovCircle.Position = Vector2.new(vp.X / 2, vp.Y / 2)
+		aimFovCircle.Radius   = State.numbers.aimFOV
+	end, 60)
+end
+
+local function aimIsActive()
+	local mode = State.aimActivation
+	if mode == "rightclick" then
+		return UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+	elseif mode == "hold" then
+		return UIS:IsKeyDown(State.aimKey)
+	elseif mode == "toggle" then
+		return true
+	end
+	return false
+end
+
+local function aimGetTargetPart(char)
+	return char:FindFirstChild(State.aimTargetPart or "Head")
+		or char:FindFirstChild("Head")
+		or char:FindFirstChild("HumanoidRootPart")
+		or char.PrimaryPart
+end
+
+local function aimFindTarget()
+	local cam = Workspace.CurrentCamera
+	if not cam then return nil end
+	local vp = cam.ViewportSize
+	local cx, cy = vp.X / 2, vp.Y / 2
+	local myTeam = LocalPlayer.Team
+	local best, bestScore
+	for _, plr in Players:GetPlayers() do
+		if plr == LocalPlayer then continue end
+		local char = plr.Character
+		if not char then continue end
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		if not hum or hum.Health <= 0 then continue end
+		if State.toggles.esp_teamonly and myTeam and plr.Team and plr.Team == myTeam then continue end
+		local part = aimGetTargetPart(char)
+		if not part then continue end
+		local sp = cam:WorldToViewportPoint(part.Position)
+		-- sp.Z > 0 means in front of camera; the OnScreen flag is too strict
+		-- because the FOV radius check below handles "within FOV but outside
+		-- viewport rect" correctly on its own.
+		if sp.Z <= 0 then continue end
+		local dx, dy = sp.X - cx, sp.Y - cy
+		local d = math.sqrt(dx * dx + dy * dy)
+		if d > State.numbers.aimFOV then continue end
+		-- max distance filter
+		local myHRP = getHRP()
+		if myHRP then
+			local worldDist = (part.Position - myHRP.Position).Magnitude
+			if worldDist > State.numbers.espMaxDist then continue end
+		end
+		if not bestScore or d < bestScore then
+			bestScore = d
+			best = { plr = plr, part = part }
+		end
+	end
+	return best
+end
+
+local function setAimbot(on)
+	State.toggles.aimbot = on
+	dropScope("aimbot")
+	if not on then
+		info("aimbot off")
+		return
+	end
+	local heartbeat = (RunService.RenderStepped or RunService.Heartbeat)
+	trackScope("aimbot", heartbeat:Connect(function(dt)
+		if not State.toggles.aimbot then return end
+		if not aimIsActive() then return end
+		local target = aimFindTarget()
+		if not target then return end
+		local cam = Workspace.CurrentCamera
+		if not cam then return end
+		local pos  = cam.CFrame.Position
+		local look = CFrame.lookAt(pos, target.part.Position)
+		local s    = math.max(0.001, State.numbers.aimSmoothness)
+		local alpha = math.clamp(dt / s, 0, 1)
+		cam.CFrame = cam.CFrame:Lerp(look, alpha)
+	end))
+	okMsg(("aimbot on (%s, fov=%d, smooth=%.2fs)"):format(
+		State.aimActivation, State.numbers.aimFOV, State.numbers.aimSmoothness))
+end
+
+local function setAimActivation(mode)
+	mode = (mode or ""):lower()
+	if mode ~= "rightclick" and mode ~= "hold" and mode ~= "toggle" then
+		err("usage: aimmode <rightclick|hold|toggle>")
+		return
+	end
+	State.aimActivation = mode
+	okMsg("aim activation: " .. mode)
+end
+
+local function setAimTargetPart(name)
+	if not name or name == "" then err("usage: aimpart <PartName>"); return end
+	State.aimTargetPart = name
+	okMsg("aim target part: " .. name)
+end
+
+local function setEspColor(which, r, g, b)
+	if not State.espColors[which] then
+		err("unknown color: " .. tostring(which) ..
+			" (valid: enemy / team / target / name / skeleton / cross)")
+		return
+	end
+	local rn, gn, bn = tonumber(r), tonumber(g), tonumber(b)
+	if not (rn and gn and bn) then
+		err("usage: espcolor <which> <r> <g> <b>  (0-255)")
+		return
+	end
+	State.espColors[which] = Color3.fromRGB(
+		math.clamp(rn, 0, 255), math.clamp(gn, 0, 255), math.clamp(bn, 0, 255))
+	okMsg(("%s color: rgb(%d, %d, %d)"):format(which, rn, gn, bn))
+end
+
+-- =============================================================================
+-- Command registrations
+-- =============================================================================
+registerCommand({ names = { "espbox" },      desc = "2D bounding box ESP",     usage = "espbox [on/off]",
+	run = function(a) setEspBox(parseBool(a[1], State.toggles.esp_box)) end })
+registerCommand({ names = { "espcorner", "espcorners" }, desc = "corner-only box ESP", usage = "espcorner [on/off]",
+	run = function(a) setEspCorner(parseBool(a[1], State.toggles.esp_corner)) end })
+registerCommand({ names = { "espskel", "espskeleton" }, desc = "skeleton ESP (R6 + R15)", usage = "espskel [on/off]",
+	run = function(a) setEspSkel(parseBool(a[1], State.toggles.esp_skeleton)) end })
+registerCommand({ names = { "espname" },  desc = "name label above each player", usage = "espname [on/off]",
+	run = function(a) setEspName(parseBool(a[1], State.toggles.esp_name)) end })
+registerCommand({ names = { "espdist" },  desc = "distance label below each player", usage = "espdist [on/off]",
+	run = function(a) setEspDist(parseBool(a[1], State.toggles.esp_dist)) end })
+registerCommand({ names = { "esphp", "esphealth" }, desc = "vertical health bar beside each player", usage = "esphp [on/off]",
+	run = function(a) setEspHp(parseBool(a[1], State.toggles.esp_hp)) end })
+registerCommand({ names = { "espoffscreen", "espoff" }, desc = "arrows for off-screen players", usage = "espoffscreen [on/off]",
+	run = function(a) setEspOffscreen(parseBool(a[1], State.toggles.esp_offscreen)) end })
+registerCommand({ names = { "espteamonly", "enemiesonly" }, desc = "hide teammates from ESP + aimbot", usage = "espteamonly [on/off]",
+	run = function(a) setEspTeamOnly(parseBool(a[1], State.toggles.esp_teamonly)) end })
+registerCommand({ names = { "espdist_max", "espdistance" }, desc = "set ESP max distance (studs)", usage = "espdist_max <n>",
+	run = function(a)
+		local n = tonumber(a[1]); if not n then err("usage: espdist_max <n>"); return end
+		State.numbers.espMaxDist = math.max(50, n); okMsg("espMaxDist=" .. State.numbers.espMaxDist)
+	end })
+registerCommand({ names = { "esphz" }, desc = "ESP update rate (Hz)", usage = "esphz <n>",
+	run = function(a)
+		local n = tonumber(a[1]); if not n then err("usage: esphz <n>"); return end
+		State.numbers.espHz = math.clamp(n, 1, 240); okMsg("esphz=" .. State.numbers.espHz)
+		if anyEspOn() then startEspPlusLoop() end
+	end })
+registerCommand({ names = { "espcolor" }, desc = "set an ESP color",
+	usage = "espcolor <enemy|team|target|name|skeleton|cross> <r> <g> <b>",
+	run = function(a) setEspColor(a[1], a[2], a[3], a[4]) end })
+registerCommand({ names = { "crosshair" }, desc = "center-of-screen crosshair",
+	usage = "crosshair [on/off]",
+	run = function(a) setCrosshair(parseBool(a[1], State.toggles.crosshair)) end })
+registerCommand({ names = { "crosshairsize", "crosssize" }, desc = "crosshair arm length (px)",
+	usage = "crosshairsize <n>",
+	run = function(a)
+		local n = tonumber(a[1]); if not n then err("usage: crosshairsize <n>"); return end
+		State.numbers.crosshairSize = math.clamp(n, 1, 100); okMsg("crosshairSize=" .. State.numbers.crosshairSize)
+	end })
+registerCommand({ names = { "aimbot" }, desc = "camera aim assist within FOV",
+	usage = "aimbot [on/off]",
+	run = function(a) setAimbot(parseBool(a[1], State.toggles.aimbot)) end })
+registerCommand({ names = { "aimfov" }, desc = "aimbot FOV radius (px)",
+	usage = "aimfov <n>",
+	run = function(a)
+		local n = tonumber(a[1]); if not n then err("usage: aimfov <n>"); return end
+		State.numbers.aimFOV = math.clamp(n, 10, 1000); okMsg("aimFOV=" .. State.numbers.aimFOV)
+	end })
+registerCommand({ names = { "aimsmooth", "smoothness" }, desc = "aimbot smoothness (seconds, lower = snappier)",
+	usage = "aimsmooth <n>",
+	run = function(a)
+		local n = tonumber(a[1]); if not n then err("usage: aimsmooth <n>"); return end
+		State.numbers.aimSmoothness = math.clamp(n, 0.001, 2); okMsg("aimSmoothness=" .. State.numbers.aimSmoothness)
+	end })
+registerCommand({ names = { "aimmode" }, desc = "aimbot activation: rightclick / hold / toggle",
+	usage = "aimmode <rightclick|hold|toggle>",
+	run = function(a) setAimActivation(a[1]) end })
+registerCommand({ names = { "aimpart" }, desc = "which part of the character to aim at",
+	usage = "aimpart <Head|HumanoidRootPart|...>",
+	run = function(a) setAimTargetPart(a[1]) end })
+registerCommand({ names = { "aimkey" }, desc = "set the hold key for aimbot hold-mode",
+	usage = "aimkey <KeyCodeName>",
+	run = function(a)
+		local n = a[1]; if not n or not Enum.KeyCode[n] then err("unknown key: " .. tostring(n)); return end
+		State.aimKey = Enum.KeyCode[n]; okMsg("aimKey=" .. n)
+	end })
+registerCommand({ names = { "fovcircle", "aimfovshow" }, desc = "draw the FOV circle on screen",
+	usage = "fovcircle [on/off]",
+	run = function(a) setFovCircle(parseBool(a[1], State.toggles.aim_fovcircle)) end })
 registerCommand({
 	names = { "quit", "exit", "unload" }, desc = "unload the admin script",
 	run = function() if Env.__PA_ADMIN_SHUTDOWN then Env.__PA_ADMIN_SHUTDOWN() end end,
