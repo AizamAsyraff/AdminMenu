@@ -1841,6 +1841,363 @@ registerCommand({
 	names = { "show" }, desc = "show the admin window",
 	run = function() if UI.setVisible then UI.setVisible(true) end end,
 })
+-- =============================================================================
+-- Extra toggles / utilities (v3 additions)
+-- =============================================================================
+State.toggles.tpclick    = false
+State.toggles.specclick  = false
+State.toggles.autoheal   = false
+State.toggles.sprint     = false
+State.toggles.noslip     = false
+State.toggles.walkwater  = false
+State.toggles.loopfling  = false
+State.toggles.autoclick  = false
+State.toggles.chatlog    = false
+State.toggles.hidename   = false
+State.numbers.sprintSpeed = State.numbers.sprintSpeed or 32
+State.numbers.clickDelay  = State.numbers.clickDelay  or 100
+
+-- Kill / heal / autoheal --------------------------------------------------
+local function killSelf()
+	local hum = getHumanoid()
+	if not hum then err("no humanoid"); return end
+	hum.Health = 0
+	okMsg("killed self")
+end
+
+local function healSelf(amount)
+	local hum = getHumanoid()
+	if not hum then err("no humanoid"); return end
+	if amount then
+		hum.Health = math.clamp(tonumber(amount) or hum.MaxHealth, 0, hum.MaxHealth)
+	else
+		hum.Health = hum.MaxHealth
+	end
+	okMsg(("health set to %d"):format(math.floor(hum.Health)))
+end
+
+local function setAutoHeal(on)
+	State.toggles.autoheal = on
+	if on then
+		startLoop("autoheal", function()
+			local hum = getHumanoid()
+			if hum and hum.Health < hum.MaxHealth then hum.Health = hum.MaxHealth end
+		end, 4)
+	else
+		stopLoop("autoheal")
+	end
+end
+
+-- tpclick: click anywhere in the world to teleport there -----------------
+local function setTpClick(on)
+	State.toggles.tpclick = on
+	dropScope("tpclick")
+	if on then
+		local mouse = LocalPlayer:GetMouse()
+		trackScope("tpclick", UIS.InputBegan:Connect(function(input, gp)
+			if gp then return end
+			if input.UserInputType ~= Enum.UserInputType.MouseButton1
+			   and input.UserInputType ~= Enum.UserInputType.Touch then return end
+			local hrp = getHRP()
+			if not hrp or not mouse.Hit then return end
+			local target = mouse.Hit.Position + Vector3.new(0, 3, 0)
+			hrp.CFrame = CFrame.new(target)
+		end))
+		okMsg("tpclick on \u{00B7} click anywhere to teleport")
+	else
+		info("tpclick off")
+	end
+end
+
+-- specclick: click a player to spectate them -----------------------------
+local function setSpecClick(on)
+	State.toggles.specclick = on
+	dropScope("specclick")
+	if on then
+		local mouse = LocalPlayer:GetMouse()
+		trackScope("specclick", UIS.InputBegan:Connect(function(input, gp)
+			if gp then return end
+			if input.UserInputType ~= Enum.UserInputType.MouseButton1
+			   and input.UserInputType ~= Enum.UserInputType.Touch then return end
+			local inst = mouse.Target
+			if not inst then return end
+			local model = inst:FindFirstAncestorOfClass("Model")
+			if not model then return end
+			local plr = Players:GetPlayerFromCharacter(model)
+			if not plr or plr == LocalPlayer then return end
+			local hum = model:FindFirstChildOfClass("Humanoid")
+			if hum and Workspace.CurrentCamera then
+				Workspace.CurrentCamera.CameraSubject = hum
+				okMsg("spectating " .. plr.Name)
+			end
+		end))
+		okMsg("specclick on \u{00B7} click a player to spectate")
+	else
+		info("specclick off")
+	end
+end
+
+-- sprint: hold LShift to boost to sprintSpeed ----------------------------
+local function setSprint(on)
+	State.toggles.sprint = on
+	dropScope("sprint")
+	if on then
+		local sprinting = false
+		local function applySprint(active)
+			local hum = getHumanoid()
+			if not hum then return end
+			if active then
+				hum.WalkSpeed = State.numbers.sprintSpeed
+			else
+				hum.WalkSpeed = State.numbers.walkspeed
+			end
+		end
+		trackScope("sprint", UIS.InputBegan:Connect(function(input, gp)
+			if gp then return end
+			if input.KeyCode == Enum.KeyCode.LeftShift then
+				sprinting = true
+				applySprint(true)
+			end
+		end))
+		trackScope("sprint", UIS.InputEnded:Connect(function(input)
+			if input.KeyCode == Enum.KeyCode.LeftShift then
+				sprinting = false
+				applySprint(false)
+			end
+		end))
+		okMsg(("sprint on \u{00B7} hold LShift for %d"):format(State.numbers.sprintSpeed))
+	else
+		local hum = getHumanoid()
+		if hum then hum.WalkSpeed = State.numbers.walkspeed end
+		info("sprint off")
+	end
+end
+
+-- noslip: anchor HRP when the character is idle --------------------------
+local function setNoSlip(on)
+	State.toggles.noslip = on
+	if on then
+		startLoop("noslip", function()
+			local hrp = getHRP()
+			local hum = getHumanoid()
+			if not hrp or not hum then return end
+			if hum.MoveDirection.Magnitude < 0.01
+				and hum.FloorMaterial ~= Enum.Material.Air then
+				hrp.AssemblyLinearVelocity = Vector3.zero
+				hrp.Anchored = true
+			else
+				hrp.Anchored = false
+			end
+		end, 30)
+	else
+		stopLoop("noslip")
+		local hrp = getHRP()
+		if hrp then hrp.Anchored = false end
+	end
+end
+
+-- walkwater: floating platform under the character when over water -------
+local WaterPlatform
+local function setWalkWater(on)
+	State.toggles.walkwater = on
+	if on then
+		if not WaterPlatform or not WaterPlatform.Parent then
+			WaterPlatform = make("Part", {
+				Anchored      = true,
+				CanCollide    = true,
+				Transparency  = 1,
+				Size          = Vector3.new(6, 1, 6),
+				Material      = Enum.Material.SmoothPlastic,
+				Parent        = Workspace,
+			})
+			WaterPlatform.Name = "\0"
+		end
+		local rayParams = RaycastParams.new()
+		rayParams.FilterType = Enum.RaycastFilterType.Include
+		rayParams.FilterDescendantsInstances = { Workspace.Terrain }
+		startLoop("walkwater", function()
+			local hrp = getHRP()
+			if not hrp or not WaterPlatform then return end
+			local hit = Workspace:Raycast(hrp.Position, Vector3.new(0, -12, 0), rayParams)
+			if hit and hit.Material == Enum.Material.Water then
+				WaterPlatform.CFrame = CFrame.new(hrp.Position.X, hit.Position.Y - 0.5, hrp.Position.Z)
+			else
+				WaterPlatform.CFrame = CFrame.new(0, -5000, 0)
+			end
+		end, 30)
+	else
+		stopLoop("walkwater")
+		if WaterPlatform then pcall(function() WaterPlatform:Destroy() end); WaterPlatform = nil end
+	end
+end
+
+-- loopfling: spam fling every non-local player ---------------------------
+local function setLoopFling(on)
+	State.toggles.loopfling = on
+	if on then
+		startLoop("loopfling", function()
+			for _, plr in Players:GetPlayers() do
+				if plr ~= LocalPlayer then
+					pcall(flingOnce, plr)
+				end
+			end
+		end, 2)
+	else
+		stopLoop("loopfling")
+	end
+end
+
+-- autoclick: auto left-click at delay_ms --------------------------------
+local function setAutoClick(on, delayMs)
+	State.toggles.autoclick = on
+	dropScope("autoclick")
+	if on then
+		if delayMs then State.numbers.clickDelay = math.clamp(tonumber(delayMs) or 100, 1, 10000) end
+		local delaySec = State.numbers.clickDelay / 1000
+		local running = {}
+		trackScope("autoclick", (function()
+			local sentinel = { Disconnect = function() running.stop = true end }
+			task.spawn(function()
+				while not running.stop and State.toggles.autoclick do
+					if type(mouse1click) == "function" then
+						pcall(mouse1click)
+					elseif VirtualInputManager then
+						local mouse = LocalPlayer:GetMouse()
+						pcall(function()
+							VirtualInputManager:SendMouseButtonEvent(mouse.X, mouse.Y, 0, true, game, 0)
+							VirtualInputManager:SendMouseButtonEvent(mouse.X, mouse.Y, 0, false, game, 0)
+						end)
+					end
+					task.wait(delaySec)
+				end
+			end)
+			return sentinel
+		end)())
+		okMsg(("autoclick on \u{00B7} every %dms"):format(State.numbers.clickDelay))
+	else
+		info("autoclick off")
+	end
+end
+
+-- chatlog: mirror every chat message into the output console -------------
+local function setChatLog(on)
+	State.toggles.chatlog = on
+	dropScope("chatlog")
+	if on then
+		local function hookPlayer(plr)
+			trackScope("chatlog", plr.Chatted:Connect(function(msg)
+				pushOutput("info", ("[chat] %s: %s"):format(plr.Name, msg))
+			end))
+		end
+		for _, plr in Players:GetPlayers() do hookPlayer(plr) end
+		trackScope("chatlog", Players.PlayerAdded:Connect(hookPlayer))
+		local tcs = Services.TextChatService
+		if tcs and tcs.ChatVersion == Enum.ChatVersion.TextChatService then
+			trackScope("chatlog", tcs.MessageReceived:Connect(function(m)
+				local who = (m.TextSource and Players:GetPlayerByUserId(m.TextSource.UserId))
+				if who then
+					pushOutput("info", ("[chat] %s: %s"):format(who.Name, m.Text or ""))
+				end
+			end))
+		end
+		okMsg("chatlog on")
+	else
+		info("chatlog off")
+	end
+end
+
+-- hidename: hide local nametag + healthbar -------------------------------
+local function setHideName(on)
+	State.toggles.hidename = on
+	local hum = getHumanoid()
+	if not hum then return end
+	if on then
+		hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.Subject
+		hum.NameDisplayDistance = 0
+		hum.HealthDisplayDistance = 0
+		okMsg("nametag hidden")
+	else
+		hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.Viewer
+		hum.NameDisplayDistance = 100
+		hum.HealthDisplayDistance = 100
+		info("nametag shown")
+	end
+end
+
+-- Command registrations --------------------------------------------------
+registerCommand({
+	names = { "tpclick", "clicktp" }, desc = "toggle click-to-teleport",
+	usage = "tpclick [on|off]",
+	run = function(args) setTpClick(parseBool(args[1], State.toggles.tpclick)) end,
+})
+registerCommand({
+	names = { "specclick", "spectateclick" }, desc = "click a player to spectate them",
+	usage = "specclick [on|off]",
+	run = function(args) setSpecClick(parseBool(args[1], State.toggles.specclick)) end,
+})
+registerCommand({
+	names = { "killme", "die" }, desc = "kill yourself",
+	run = function() killSelf() end,
+})
+registerCommand({
+	names = { "heal" }, desc = "restore your health",
+	usage = "heal [hp]",
+	run = function(args) healSelf(args[1]) end,
+})
+registerCommand({
+	names = { "autoheal" }, desc = "keep your health full",
+	usage = "autoheal [on|off]",
+	run = function(args) setAutoHeal(parseBool(args[1], State.toggles.autoheal)) end,
+})
+registerCommand({
+	names = { "sprint" }, desc = "hold LShift to sprint at [speed]",
+	usage = "sprint [speed]",
+	run = function(args)
+		if args[1] then
+			local n = tonumber(args[1])
+			if n then State.numbers.sprintSpeed = math.clamp(n, 0, 500) end
+		end
+		setSprint(true)
+	end,
+})
+registerCommand({
+	names = { "nosprint", "unsprint" }, desc = "stop sprint mode",
+	run = function() setSprint(false) end,
+})
+registerCommand({
+	names = { "noslip" }, desc = "no slope slip (anchor when idle)",
+	usage = "noslip [on|off]",
+	run = function(args) setNoSlip(parseBool(args[1], State.toggles.noslip)) end,
+})
+registerCommand({
+	names = { "walkwater", "waterwalk" }, desc = "walk on top of water",
+	usage = "walkwater [on|off]",
+	run = function(args) setWalkWater(parseBool(args[1], State.toggles.walkwater)) end,
+})
+registerCommand({
+	names = { "loopfling" }, desc = "continuously fling everyone else",
+	usage = "loopfling [on|off]",
+	run = function(args) setLoopFling(parseBool(args[1], State.toggles.loopfling)) end,
+})
+registerCommand({
+	names = { "autoclick" }, desc = "auto left-click every [ms]",
+	usage = "autoclick [delay_ms]",
+	run = function(args) setAutoClick(true, args[1]) end,
+})
+registerCommand({
+	names = { "stopclick", "noautoclick" }, desc = "stop autoclick",
+	run = function() setAutoClick(false) end,
+})
+registerCommand({
+	names = { "chatlog" }, desc = "log all chat messages to the console",
+	usage = "chatlog [on|off]",
+	run = function(args) setChatLog(parseBool(args[1], State.toggles.chatlog)) end,
+})
+registerCommand({
+	names = { "hidename" }, desc = "hide your nametag + healthbar",
+	usage = "hidename [on|off]",
+	run = function(args) setHideName(parseBool(args[1], State.toggles.hidename)) end,
+})
 registerCommand({
 	names = { "quit", "exit", "unload" }, desc = "unload the admin script",
 	run = function() if Env.__PA_ADMIN_SHUTDOWN then Env.__PA_ADMIN_SHUTDOWN() end end,
@@ -2441,19 +2798,31 @@ local function buildUI()
 		{ key = "god",         text = "Godmode",        on = "god on",         off = "god off" },
 		{ key = "invisible",   text = "Invisible",      on = "invisible on",   off = "invisible off" },
 		{ key = "infjump",     text = "Infinite Jump",  on = "infjump on",     off = "infjump off" },
+		{ key = "sprint",      text = "Sprint (LShift)", on = "sprint",        off = "nosprint" },
+		{ key = "noslip",      text = "No Slip",        on = "noslip on",      off = "noslip off" },
+		{ key = "walkwater",   text = "Walk on Water",  on = "walkwater on",   off = "walkwater off" },
+		{ key = "autoheal",    text = "Auto Heal",      on = "autoheal on",    off = "autoheal off" },
+		{ key = "hidename",    text = "Hide Name",      on = "hidename on",    off = "hidename off" },
 		{ key = "fullbright",  text = "Fullbright",     on = "fullbright on",  off = "fullbright off" },
 		{ key = "nofog",       text = "No Fog",         on = "nofog on",       off = "nofog off" },
 		{ key = "esp",         text = "ESP",            on = "esp on",         off = "esp off" },
+		{ key = "tpclick",     text = "Click to TP",    on = "tpclick on",     off = "tpclick off" },
+		{ key = "specclick",   text = "Click Spectate", on = "specclick on",   off = "specclick off" },
+		{ key = "loopfling",   text = "Loop Fling",     on = "loopfling on",   off = "loopfling off" },
+		{ key = "autoclick",   text = "Auto Click",     on = "autoclick",      off = "stopclick" },
+		{ key = "chatlog",     text = "Chat Log",       on = "chatlog on",     off = "chatlog off" },
 		{ key = "antiafk",     text = "Anti AFK",       on = "antiafk on",     off = "antiafk off" },
 		{ key = "antikick",    text = "Anti Kick",      on = "antikick on",    off = "antikick off" },
 	}
 	local NUMBER_LIST = {
-		{ key = "walkspeed", text = "Walk Speed", cmd = "speed",     min = 0,  max = 500 },
-		{ key = "jumppower", text = "Jump Power", cmd = "jump",      min = 0,  max = 500 },
-		{ key = "gravity",   text = "Gravity",    cmd = "gravity",   min = 0,  max = 1000 },
-		{ key = "hipheight", text = "Hip Height", cmd = "hipheight", min = 0,  max = 50 },
-		{ key = "flySpeed",  text = "Fly Speed",  cmd = "flyspeed",  min = 0,  max = 500 },
-		{ key = "fov",       text = "FOV",        cmd = "fov",       min = 20, max = 120 },
+		{ key = "walkspeed",   text = "Walk Speed",   cmd = "speed",     min = 0,  max = 500 },
+		{ key = "jumppower",   text = "Jump Power",   cmd = "jump",      min = 0,  max = 500 },
+		{ key = "gravity",     text = "Gravity",      cmd = "gravity",   min = 0,  max = 1000 },
+		{ key = "hipheight",   text = "Hip Height",   cmd = "hipheight", min = 0,  max = 50 },
+		{ key = "flySpeed",    text = "Fly Speed",    cmd = "flyspeed",  min = 0,  max = 500 },
+		{ key = "sprintSpeed", text = "Sprint Speed", cmd = "sprint",    min = 0,  max = 500 },
+		{ key = "clickDelay",  text = "Click Delay",  cmd = "autoclick", min = 1,  max = 5000 },
+		{ key = "fov",         text = "FOV",          cmd = "fov",       min = 20, max = 120 },
 	}
 
 	local toggleWidgets = {}
