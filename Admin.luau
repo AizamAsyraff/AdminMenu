@@ -1,4 +1,4 @@
--- luau · Admin.luau · Roblox executor · no external compile
+-- luau Â· Admin.luau Â· Roblox executor Â· no external compile
 -- Original admin script. Theme: glassmorphism, purple accent.
 
 -- =============================================================================
@@ -1847,19 +1847,22 @@ registerCommand({
 })
 
 -- =============================================================================
--- UI build
+-- UI build  (sidebar tabs: Commands / Keybinds / Toggles / Console)
 -- =============================================================================
+local renderCommands, renderKeybinds, renderOutput, renderHud
+
 local function buildUI()
+	-- ScreenGui -----------------------------------------------------------
 	local gui = make("ScreenGui", {
-		Name = "PurpleAdmin",
+		Name           = "PurpleAdmin",
 		IgnoreGuiInset = true,
-		ResetOnSpawn = false,
+		ResetOnSpawn   = false,
 		ZIndexBehavior = Enum.ZIndexBehavior.Global,
 	})
 	protectGui(gui)
 	UI.Gui = gui
 
-	-- Lighting blur
+	-- Lighting blur (soft focus when the panel is up) --------------------
 	if Lighting then
 		local existing = Lighting:FindFirstChild("PurpleAdmin_Blur")
 		if existing then pcall(function() existing:Destroy() end) end
@@ -1869,509 +1872,1052 @@ local function buildUI()
 		UI.Blur = blur
 	end
 
-	local root = make("CanvasGroup", {
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		BackgroundColor3 = Theme.void,
-		BackgroundTransparency = 0.04,
-		BorderSizePixel = 0,
-		ClipsDescendants = true,
-		Position = UDim2.new(0.5, 0, 0.5, 0),
-		Size = UDim2.fromOffset(640, 440),
-		Parent = gui,
+	-- Floating minimized chip --------------------------------------------
+	local chip = make("TextButton", {
+		AnchorPoint             = Vector2.new(0.5, 0),
+		AutoButtonColor         = false,
+		BackgroundColor3        = Color3.fromRGB(0, 0, 0),
+		BackgroundTransparency  = 0.5,
+		BorderSizePixel         = 0,
+		Font                    = Enum.Font.GothamBold,
+		Position                = UDim2.new(0.5, 0, 0, 14),
+		Size                    = UDim2.fromOffset(180, 34),
+		Text                    = "\u{25C8}  PURPLE ADMIN",
+		TextColor3              = Theme.accentBright,
+		TextSize                = 12,
+		Visible                 = false,
+		ZIndex                  = 60,
+		Parent                  = gui,
 	})
-	corner(root, 20)
+	corner(chip, 10)
+	stroke(chip, 0.25, Theme.accent, 1)
+	makeDraggable(chip)
+
+	-- Root window --------------------------------------------------------
+	local root = make("Frame", {
+		AnchorPoint            = Vector2.new(0.5, 0.5),
+		BackgroundColor3       = Color3.fromRGB(0, 0, 0),
+		BackgroundTransparency = 0.5,
+		BorderSizePixel        = 0,
+		ClipsDescendants       = true,
+		Position               = UDim2.new(0.5, 0, 0.5, 0),
+		Size                   = UDim2.fromOffset(720, 500),
+		ZIndex                 = 10,
+		Parent                 = gui,
+	})
+	corner(root, 14)
 	stroke(root, 0.1, Theme.accent, 1)
-	-- purple ambient on top edge
-	make("UIGradient", {
-		Rotation = 90,
-		Color = ColorSequence.new({
-			ColorSequenceKeypoint.new(0.0,  Theme.accentDeep),
-			ColorSequenceKeypoint.new(0.35, Theme.void),
-			ColorSequenceKeypoint.new(1.0,  Theme.void),
-		}),
-		Transparency = NumberSequence.new({
-			NumberSequenceKeypoint.new(0.0, 0.55),
-			NumberSequenceKeypoint.new(1.0, 1.0),
-		}),
-		Parent = root,
-	})
 	UI.Root = root
 	local rootScale = make("UIScale", { Scale = 1, Parent = root })
 	UI.RootScale = rootScale
 
-	-- Topbar
-	local topbar = make("Frame", {
-		BackgroundColor3 = Theme.glass,
-		BackgroundTransparency = 0.08,
-		BorderSizePixel = 0,
-		Size = UDim2.new(1, 0, 0, 56),
-		Parent = root,
+	-- Top accent hairline ------------------------------------------------
+	local topGlow = make("Frame", {
+		BackgroundColor3 = Theme.accentBright,
+		BorderSizePixel  = 0,
+		Position         = UDim2.fromOffset(0, 0),
+		Size             = UDim2.new(1, 0, 0, 2),
+		ZIndex           = 11,
+		Parent           = root,
 	})
-	sheen(topbar, 0.76, 1.0, 90)
-	make("Frame", {
-		BackgroundColor3 = Theme.accent,
-		BackgroundTransparency = 0.72,
-		BorderSizePixel = 0,
-		Position = UDim2.new(0, 0, 1, -1),
-		Size = UDim2.new(1, 0, 0, 1),
-		Parent = topbar,
-	})
-
-	local logo = make("Frame", {
-		BackgroundColor3 = Theme.accentDeep,
-		BorderSizePixel = 0,
-		Position = UDim2.fromOffset(12, 11),
-		Size = UDim2.fromOffset(34, 34),
-		Parent = topbar,
-	})
-	corner(logo, 10)
-	stroke(logo, 0.25, Theme.accentBright)
 	make("UIGradient", {
-		Rotation = 135,
-		Color = ColorSequence.new({
-			ColorSequenceKeypoint.new(0.0, Theme.accentBright),
-			ColorSequenceKeypoint.new(0.5, Theme.accent),
-			ColorSequenceKeypoint.new(1.0, Theme.accentDark),
+		Color        = ColorSequence.new(Theme.accentBright),
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0.0, 1.0),
+			NumberSequenceKeypoint.new(0.2, 0.4),
+			NumberSequenceKeypoint.new(0.5, 0.0),
+			NumberSequenceKeypoint.new(0.8, 0.4),
+			NumberSequenceKeypoint.new(1.0, 1.0),
 		}),
-		Transparency = NumberSequence.new(0.45),
-		Parent = logo,
+		Parent       = topGlow,
 	})
-	local logoText = label(logo, "PA", 12, "bold", Theme.white)
-	logoText.TextXAlignment = Enum.TextXAlignment.Center
-	logoText.Size = UDim2.fromScale(1, 1)
-	logoText.ZIndex = 2
 
-	local title = label(topbar, "Admin Console", 14, "bold", Theme.white)
-	title.Position = UDim2.fromOffset(56, 8)
-	title.Size     = UDim2.fromOffset(240, 20)
-
-	local sub = label(topbar, "purple glassmorphism build", 10, nil, Theme.muted)
-	sub.Position = UDim2.fromOffset(56, 28)
-	sub.Size     = UDim2.fromOffset(260, 18)
-
-	-- HUD status row (toggles)
-	local hudStrip = make("Frame", {
-		BackgroundColor3 = Theme.glassHigh,
-		BackgroundTransparency = 0.25,
-		BorderSizePixel = 0,
-		Position = UDim2.new(1, -312, 0.5, -13),
-		Size = UDim2.fromOffset(200, 26),
-		Parent = topbar,
+	-- Topbar -------------------------------------------------------------
+	local topbar = make("Frame", {
+		BackgroundTransparency = 1,
+		BorderSizePixel        = 0,
+		Size                   = UDim2.new(1, 0, 0, 48),
+		ZIndex                 = 12,
+		Parent                 = root,
 	})
-	corner(hudStrip, 13)
-	stroke(hudStrip, 0.55, Theme.stroke)
-	sheen(hudStrip, 0.82, 1.0, 90)
+	padding(topbar, 18, 14, 0, 0)
+	local brand = label(topbar, "\u{25C8}  PURPLE ADMIN", 14, "bold", Theme.accentBright)
+	brand.Size   = UDim2.new(0, 190, 1, 0)
+	brand.ZIndex = 13
+	local ver = label(topbar, "v2 \u{00B7} glass", 10, nil, Theme.muted)
+	ver.Position = UDim2.fromOffset(180, 0)
+	ver.Size     = UDim2.new(0, 120, 1, 0)
+	ver.ZIndex   = 13
 
-	local hudLayout = make("UIListLayout", {
-		FillDirection = Enum.FillDirection.Horizontal,
-		HorizontalAlignment = Enum.HorizontalAlignment.Left,
-		VerticalAlignment = Enum.VerticalAlignment.Center,
-		Padding = UDim.new(0, 4),
-		SortOrder = Enum.SortOrder.LayoutOrder,
-		Parent = hudStrip,
+	local function topBtn(text, hoverColor, xOff)
+		local b = make("TextButton", {
+			AutoButtonColor        = false,
+			BackgroundColor3       = Color3.fromRGB(0, 0, 0),
+			BackgroundTransparency = 0.5,
+			BorderSizePixel        = 0,
+			Font                   = Enum.Font.GothamBold,
+			Text                   = text,
+			TextColor3             = Theme.text,
+			TextSize               = 14,
+			AnchorPoint            = Vector2.new(1, 0.5),
+			Position               = UDim2.new(1, xOff, 0.5, 0),
+			Size                   = UDim2.fromOffset(28, 28),
+			ZIndex                 = 14,
+			Parent                 = topbar,
+		})
+		corner(b, 8)
+		local s = stroke(b, 0.4, Theme.stroke, 1)
+		trackGlobal(b.MouseEnter:Connect(function()
+			tween(b, 0.1, { BackgroundTransparency = 0.2 })
+			tween(s, 0.1, { Color = hoverColor, Transparency = 0.1 })
+			b.TextColor3 = hoverColor
+		end))
+		trackGlobal(b.MouseLeave:Connect(function()
+			tween(b, 0.1, { BackgroundTransparency = 0.5 })
+			tween(s, 0.1, { Color = Theme.stroke, Transparency = 0.4 })
+			b.TextColor3 = Theme.text
+		end))
+		return b
+	end
+	local closeBtn = topBtn("\u{00D7}", Theme.danger, 0)
+	local minBtn   = topBtn("\u{2013}", Theme.accentBright, -34)
+
+	makeDraggable(root, topbar)
+
+	-- Body wrapper -------------------------------------------------------
+	local body = make("Frame", {
+		BackgroundTransparency = 1,
+		Position               = UDim2.fromOffset(0, 48),
+		Size                   = UDim2.new(1, 0, 1, -48 - 54),
+		ZIndex                 = 11,
+		Parent                 = root,
 	})
-	padding(hudStrip, 8, 8, 0, 0)
-	UI.hudStrip = hudStrip
-	UI.hudChips = {}
 
-	local function renderHud()
-		for _, c in hudStrip:GetChildren() do
-			if c:IsA("TextLabel") then c:Destroy() end
+	-- Sidebar ------------------------------------------------------------
+	local sidebar = make("Frame", {
+		BackgroundColor3       = Color3.fromRGB(0, 0, 0),
+		BackgroundTransparency = 0.6,
+		BorderSizePixel        = 0,
+		Size                   = UDim2.new(0, 156, 1, 0),
+		ZIndex                 = 12,
+		Parent                 = body,
+	})
+	padding(sidebar, 12, 12, 10, 10)
+	make("UIListLayout", {
+		FillDirection = Enum.FillDirection.Vertical,
+		SortOrder     = Enum.SortOrder.LayoutOrder,
+		Padding       = UDim.new(0, 6),
+		Parent        = sidebar,
+	})
+
+	local tabs       = {}
+	local currentTab = "commands"
+	local tabOrder   = { "commands", "keybinds", "toggles", "console" }
+	local tabInfo    = {
+		commands = { "COMMANDS", "\u{25BA}" },
+		keybinds = { "KEYBINDS", "\u{229E}" },
+		toggles  = { "TOGGLES",  "\u{25C9}" },
+		console  = { "CONSOLE",  "\u{25B8}" },
+	}
+
+	local function showTab(key)
+		currentTab = key
+		for name, data in pairs(tabs) do
+			local active = (name == key)
+			data.page.Visible = active
+			tween(data.btn, 0.15, {
+				BackgroundTransparency = active and 0.15 or 0.7,
+				BackgroundColor3       = active and Theme.accentDeep or Color3.fromRGB(0, 0, 0),
+			})
+			data.textLbl.TextColor3 = active and Theme.white or Theme.muted
+			data.iconLbl.TextColor3 = active and Theme.accentBright or Theme.dim
 		end
-		local active = {}
-		for k, v in State.toggles do if v then table.insert(active, k) end end
-		table.sort(active)
-		if #active == 0 then
-			local lbl = label(hudStrip, "idle", 10, "medium", Theme.muted)
-			lbl.TextXAlignment = Enum.TextXAlignment.Center
-			lbl.Size = UDim2.fromOffset(40, 20)
-		else
-			for _, k in active do
-				local chip = label(hudStrip, k, 10, "bold", Theme.accentBright)
-				chip.TextXAlignment = Enum.TextXAlignment.Center
-				chip.Size = UDim2.fromOffset(math.max(40, #k * 7 + 8), 20)
+	end
+	UI.showTab = showTab
+
+	for i, key in tabOrder do
+		local info = tabInfo[key]
+		local btn = make("TextButton", {
+			AutoButtonColor        = false,
+			BackgroundColor3       = Color3.fromRGB(0, 0, 0),
+			BackgroundTransparency = 0.7,
+			BorderSizePixel        = 0,
+			Font                   = Enum.Font.Gotham,
+			Text                   = "",
+			Size                   = UDim2.new(1, 0, 0, 36),
+			LayoutOrder            = i,
+			ZIndex                 = 13,
+			Parent                 = sidebar,
+		})
+		corner(btn, 8)
+		stroke(btn, 0.5, Theme.stroke, 1)
+		local icon = label(btn, info[2], 14, "bold", Theme.dim)
+		icon.Position       = UDim2.fromOffset(12, 0)
+		icon.Size           = UDim2.new(0, 18, 1, 0)
+		icon.TextXAlignment = Enum.TextXAlignment.Center
+		icon.ZIndex         = 14
+		local txt = label(btn, info[1], 11, "semi", Theme.muted)
+		txt.Position = UDim2.fromOffset(36, 0)
+		txt.Size     = UDim2.new(1, -40, 1, 0)
+		txt.ZIndex   = 14
+		tabs[key] = { btn = btn, textLbl = txt, iconLbl = icon }
+		trackGlobal(btn.MouseButton1Click:Connect(function() showTab(key) end))
+		trackGlobal(btn.MouseEnter:Connect(function()
+			if currentTab ~= key then
+				tween(btn, 0.12, { BackgroundTransparency = 0.5 })
+			end
+		end))
+		trackGlobal(btn.MouseLeave:Connect(function()
+			if currentTab ~= key then
+				tween(btn, 0.12, { BackgroundTransparency = 0.7 })
+			end
+		end))
+	end
+
+	-- Content area -------------------------------------------------------
+	local content = make("Frame", {
+		BackgroundTransparency = 1,
+		Position               = UDim2.fromOffset(156, 0),
+		Size                   = UDim2.new(1, -156, 1, 0),
+		ZIndex                 = 12,
+		Parent                 = body,
+	})
+
+	local function newPage()
+		local p = make("Frame", {
+			BackgroundTransparency = 1,
+			Size                   = UDim2.new(1, 0, 1, 0),
+			Position               = UDim2.fromOffset(0, 0),
+			Visible                = false,
+			ZIndex                 = 13,
+			Parent                 = content,
+		})
+		padding(p, 16, 16, 12, 12)
+		return p
+	end
+
+	local function makeList(parent, topOff)
+		local sf = make("ScrollingFrame", {
+			AutomaticCanvasSize        = Enum.AutomaticSize.Y,
+			BackgroundTransparency     = 1,
+			BorderSizePixel            = 0,
+			CanvasSize                 = UDim2.new(0, 0, 0, 0),
+			ScrollBarThickness         = 3,
+			ScrollBarImageColor3       = Theme.accent,
+			ScrollBarImageTransparency = 0.3,
+			ScrollingDirection         = Enum.ScrollingDirection.Y,
+			Position                   = UDim2.fromOffset(0, topOff or 0),
+			Size                       = UDim2.new(1, 0, 1, -(topOff or 0)),
+			ZIndex                     = 14,
+			Parent                     = parent,
+		})
+		make("UIListLayout", {
+			Padding   = UDim.new(0, 6),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+			Parent    = sf,
+		})
+		padding(sf, 2, 10, 0, 8)
+		return sf
+	end
+
+	local function makeRow(parent, height, order)
+		local row = make("Frame", {
+			BackgroundColor3       = Color3.fromRGB(0, 0, 0),
+			BackgroundTransparency = 0.55,
+			BorderSizePixel        = 0,
+			Size                   = UDim2.new(1, -6, 0, height),
+			LayoutOrder            = order,
+			ZIndex                 = 15,
+			Parent                 = parent,
+		})
+		corner(row, 8)
+		stroke(row, 0.65, Theme.stroke, 1)
+		padding(row, 14, 12, 8, 8)
+		return row
+	end
+
+	-- =================== COMMANDS PAGE ===================
+	local pageCmd = newPage()
+	tabs.commands.page = pageCmd
+	local searchFrame = make("Frame", {
+		BackgroundColor3       = Color3.fromRGB(0, 0, 0),
+		BackgroundTransparency = 0.4,
+		BorderSizePixel        = 0,
+		Size                   = UDim2.new(1, 0, 0, 34),
+		ZIndex                 = 14,
+		Parent                 = pageCmd,
+	})
+	corner(searchFrame, 8)
+	local searchStroke = stroke(searchFrame, 0.4, Theme.stroke, 1)
+	padding(searchFrame, 12, 12, 0, 0)
+	local searchIcon = label(searchFrame, "\u{2315}", 13, "semi", Theme.accentBright)
+	searchIcon.Size   = UDim2.new(0, 16, 1, 0)
+	searchIcon.ZIndex = 15
+	local searchBox = make("TextBox", {
+		BackgroundTransparency = 1,
+		BorderSizePixel        = 0,
+		ClearTextOnFocus       = false,
+		Font                   = Enum.Font.Gotham,
+		PlaceholderColor3      = Theme.dim,
+		PlaceholderText        = "search commands...",
+		Text                   = "",
+		TextColor3             = Theme.text,
+		TextSize               = 12,
+		TextXAlignment         = Enum.TextXAlignment.Left,
+		Position               = UDim2.fromOffset(24, 0),
+		Size                   = UDim2.new(1, -24, 1, 0),
+		ZIndex                 = 15,
+		Parent                 = searchFrame,
+	})
+	trackGlobal(searchBox.Focused:Connect(function()
+		tween(searchStroke, 0.1, { Color = Theme.accentBright, Transparency = 0.1 })
+	end))
+	trackGlobal(searchBox.FocusLost:Connect(function()
+		tween(searchStroke, 0.1, { Color = Theme.stroke, Transparency = 0.4 })
+	end))
+	local cmdList = makeList(pageCmd, 44)
+
+	renderCommands = function()
+		for _, c in cmdList:GetChildren() do
+			if c:IsA("Frame") or c:IsA("TextButton") then c:Destroy() end
+		end
+		local q = (searchBox.Text or ""):lower()
+		local sorted = {}
+		for _, def in Commands do
+			if not def.hidden then table.insert(sorted, def) end
+		end
+		table.sort(sorted, function(a, b) return a.names[1] < b.names[1] end)
+		local idx = 0
+		for _, def in sorted do
+			local primary = def.names[1]
+			local joined  = (table.concat(def.names, " ") .. " " .. (def.desc or "")):lower()
+			if q == "" or joined:find(q, 1, true) then
+				idx = idx + 1
+				local row = makeRow(cmdList, 54, idx)
+				local nameText = primary
+				if #def.names > 1 then
+					nameText = primary .. "  \u{00B7}  " .. table.concat(def.names, " / ", 2)
+				end
+				local nameLbl = label(row, nameText, 13, "bold", Theme.accentBright)
+				nameLbl.Size   = UDim2.new(1, -72, 0, 16)
+				nameLbl.ZIndex = 16
+				local descLbl = label(row, def.desc or "", 10, nil, Theme.dim)
+				descLbl.Position = UDim2.fromOffset(0, 20)
+				descLbl.Size     = UDim2.new(1, -72, 0, 14)
+				descLbl.ZIndex   = 16
+				if def.usage then
+					local usageLbl = label(row, def.usage, 9, nil, Theme.muted)
+					usageLbl.Font     = Enum.Font.Code
+					usageLbl.Position = UDim2.fromOffset(0, 34)
+					usageLbl.Size     = UDim2.new(1, -72, 0, 12)
+					usageLbl.ZIndex   = 16
+				end
+				local runBtn = make("TextButton", {
+					AutoButtonColor        = false,
+					BackgroundColor3       = Theme.accentDeep,
+					BackgroundTransparency = 0.25,
+					BorderSizePixel        = 0,
+					Font                   = Enum.Font.GothamBold,
+					Text                   = "RUN",
+					TextColor3             = Theme.white,
+					TextSize               = 10,
+					AnchorPoint            = Vector2.new(1, 0.5),
+					Position               = UDim2.new(1, 0, 0.5, 0),
+					Size                   = UDim2.fromOffset(52, 26),
+					ZIndex                 = 17,
+					Parent                 = row,
+				})
+				corner(runBtn, 6)
+				stroke(runBtn, 0.2, Theme.accentBright, 1)
+				trackGlobal(runBtn.MouseEnter:Connect(function()
+					tween(runBtn, 0.1, { BackgroundTransparency = 0.05 })
+				end))
+				trackGlobal(runBtn.MouseLeave:Connect(function()
+					tween(runBtn, 0.1, { BackgroundTransparency = 0.25 })
+				end))
+				trackGlobal(runBtn.MouseButton1Click:Connect(function()
+					pushOutput("cmd", primary)
+					task.spawn(runLine, primary)
+				end))
+				local overlay = make("TextButton", {
+					AutoButtonColor        = false,
+					BackgroundTransparency = 1,
+					Text                   = "",
+					Size                   = UDim2.new(1, -64, 1, 0),
+					ZIndex                 = 16,
+					Parent                 = row,
+				})
+				trackGlobal(overlay.MouseEnter:Connect(function()
+					tween(row, 0.1, { BackgroundTransparency = 0.3 })
+				end))
+				trackGlobal(overlay.MouseLeave:Connect(function()
+					tween(row, 0.1, { BackgroundTransparency = 0.55 })
+				end))
+				trackGlobal(overlay.MouseButton1Click:Connect(function()
+					if UI.Input then
+						UI.Input.Text = (def.usage and def.usage ~= primary) and (primary .. " ") or primary
+						UI.Input:CaptureFocus()
+						UI.Input.CursorPosition = #UI.Input.Text + 1
+					end
+				end))
 			end
 		end
 	end
-	UI.renderHud = renderHud
-	renderHud()
+	UI.renderCommands = renderCommands
+	trackGlobal(searchBox:GetPropertyChangedSignal("Text"):Connect(renderCommands))
 
-	-- Topbar buttons
-	local helpBtn, helpStroke, helpScale = button(topbar, "HELP", 10)
-	helpBtn.Position = UDim2.new(1, -108, 0.5, -13)
-	helpBtn.Size     = UDim2.fromOffset(60, 26)
-	bindButtonMotion(helpBtn, helpStroke, helpScale)
-
-	local minBtn, minStroke, minScale = button(topbar, "–", 10)
-	minBtn.Position = UDim2.new(1, -44, 0.5, -13)
-	minBtn.Size     = UDim2.fromOffset(26, 26)
-	minBtn.TextSize = 15
-	bindButtonMotion(minBtn, minStroke, minScale)
-
-	local closeBtn, closeStroke, closeScale = button(topbar, "x", 10)
-	closeBtn.Position = UDim2.new(1, -14, 0.5, -13)
-	closeBtn.Size     = UDim2.fromOffset(0, 0) -- squeezed; close via unload cmd. hide via minimize
-	closeBtn.Visible = false
-
-	-- Body
-	local body = make("Frame", {
+	-- =================== KEYBINDS PAGE ===================
+	local pageKb = newPage()
+	tabs.keybinds.page = pageKb
+	local kbHeader = make("Frame", {
 		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 0, 0, 56),
-		Size = UDim2.new(1, 0, 1, -56),
-		Parent = root,
+		Size                   = UDim2.new(1, 0, 0, 36),
+		ZIndex                 = 14,
+		Parent                 = pageKb,
 	})
-	UI.Body = body
-
-	-- Output pane
-	local output = make("ScrollingFrame", {
-		BackgroundColor3 = Theme.void,
-		BackgroundTransparency = 0.1,
-		BorderSizePixel = 0,
-		CanvasSize = UDim2.fromOffset(0, 0),
-		Position = UDim2.fromOffset(14, 8),
-		Size = UDim2.new(1, -28, 1, -64),
-		ScrollBarImageColor3 = Theme.accent,
-		ScrollBarImageTransparency = 0.7,
-		ScrollBarThickness = 2,
-		ScrollingDirection = Enum.ScrollingDirection.Y,
-		TopImage = "", MidImage = "", BottomImage = "",
-		Parent = body,
+	local kbHint = label(kbHeader,
+		"click a chip to bind \u{00B7} press Escape to cancel",
+		11, nil, Theme.muted)
+	kbHint.Size   = UDim2.new(1, -120, 1, 0)
+	kbHint.ZIndex = 15
+	local kbClear = make("TextButton", {
+		AutoButtonColor        = false,
+		BackgroundColor3       = Color3.fromRGB(0, 0, 0),
+		BackgroundTransparency = 0.4,
+		BorderSizePixel        = 0,
+		Font                   = Enum.Font.GothamBold,
+		Text                   = "CLEAR ALL",
+		TextColor3             = Theme.danger,
+		TextSize               = 10,
+		AnchorPoint            = Vector2.new(1, 0.5),
+		Position               = UDim2.new(1, 0, 0.5, 0),
+		Size                   = UDim2.fromOffset(100, 24),
+		ZIndex                 = 15,
+		Parent                 = kbHeader,
 	})
-	corner(output, 12)
-	stroke(output, 0.55, Theme.stroke)
-	padding(output, 10, 10, 8, 8)
-	local outLayout = make("UIListLayout", {
-		SortOrder = Enum.SortOrder.LayoutOrder,
-		Padding = UDim.new(0, 2),
-		Parent = output,
-	})
-	UI.Output = output
-	UI.OutputLayout = outLayout
-
-	trackGlobal(outLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-		output.CanvasSize = UDim2.fromOffset(0, outLayout.AbsoluteContentSize.Y + 8)
+	corner(kbClear, 6)
+	stroke(kbClear, 0.35, Theme.danger, 1)
+	trackGlobal(kbClear.MouseButton1Click:Connect(function()
+		State.keybinds = {}
+		configSave()
+		okMsg("all keybinds cleared")
+		if renderKeybinds then renderKeybinds() end
 	end))
 
-	local function kindColor(k)
-		if k == "ok"   then return Theme.success end
-		if k == "warn" then return Theme.warn    end
-		if k == "err"  then return Theme.danger  end
-		if k == "echo" then return Theme.accentBright end
-		return Theme.text
+	local kbList = makeList(pageKb, 46)
+
+	UI.keybind = { pending = nil }
+	local chipStrokes = {}
+
+	local function findKeyFor(cmd)
+		for k, v in pairs(State.keybinds) do
+			if v == cmd then return k end
+		end
+		return nil
 	end
 
-	local function renderOutput()
+	local function paintChip(chip, keyName)
+		local sstroke = chipStrokes[chip]
+		if keyName then
+			chip.Text                   = keyName
+			chip.TextColor3             = Theme.accentBright
+			chip.BackgroundColor3       = Theme.accentDeep
+			chip.BackgroundTransparency = 0.5
+			if sstroke then sstroke.Color = Theme.accent end
+		else
+			chip.Text                   = "\u{2014} set key \u{2014}"
+			chip.TextColor3             = Theme.dim
+			chip.BackgroundColor3       = Color3.fromRGB(0, 0, 0)
+			chip.BackgroundTransparency = 0.4
+			if sstroke then sstroke.Color = Theme.stroke end
+		end
+	end
+
+	local function startCapture(cmd, chip)
+		if UI.keybind.pending and UI.keybind.pending.chip and UI.keybind.pending.chip.Parent then
+			paintChip(UI.keybind.pending.chip, findKeyFor(UI.keybind.pending.cmd))
+		end
+		UI.keybind.pending = { cmd = cmd, chip = chip }
+		chip.Text                   = "press any key..."
+		chip.TextColor3             = Theme.white
+		chip.BackgroundColor3       = Theme.accentDeep
+		chip.BackgroundTransparency = 0.1
+	end
+
+	function UI.consumeKey(kc)
+		if not UI.keybind.pending then return false end
+		local pending = UI.keybind.pending
+		if kc == Enum.KeyCode.Escape then
+			paintChip(pending.chip, findKeyFor(pending.cmd))
+			UI.keybind.pending = nil
+			return true
+		end
+		if not kc or kc == Enum.KeyCode.Unknown then return true end
+		-- drop any prior bind for this command
+		for k, v in pairs(State.keybinds) do
+			if v == pending.cmd then State.keybinds[k] = nil end
+		end
+		State.keybinds[kc.Name] = pending.cmd
+		UI.keybind.pending = nil
+		configSave()
+		okMsg(("bound %s -> %s"):format(kc.Name, pending.cmd))
+		if renderKeybinds then renderKeybinds() end
+		return true
+	end
+
+	renderKeybinds = function()
+		for _, c in kbList:GetChildren() do
+			if c:IsA("Frame") then c:Destroy() end
+		end
+		chipStrokes = {}
+		local sorted = {}
+		for _, def in Commands do
+			if not def.hidden then table.insert(sorted, def) end
+		end
+		table.sort(sorted, function(a, b) return a.names[1] < b.names[1] end)
+		for i, def in sorted do
+			local primary = def.names[1]
+			local row = makeRow(kbList, 42, i)
+			local nameLbl = label(row, primary, 12, "semi", Theme.text)
+			nameLbl.Size   = UDim2.new(0, 110, 1, 0)
+			nameLbl.ZIndex = 16
+			local descLbl = label(row, def.desc or "", 10, nil, Theme.dim)
+			descLbl.Position = UDim2.fromOffset(116, 0)
+			descLbl.Size     = UDim2.new(1, -116 - 160, 1, 0)
+			descLbl.ZIndex   = 16
+			local chip = make("TextButton", {
+				AutoButtonColor        = false,
+				BackgroundColor3       = Color3.fromRGB(0, 0, 0),
+				BackgroundTransparency = 0.4,
+				BorderSizePixel        = 0,
+				Font                   = Enum.Font.GothamSemibold,
+				Text                   = "",
+				TextSize               = 11,
+				AnchorPoint            = Vector2.new(1, 0.5),
+				Position               = UDim2.new(1, -32, 0.5, 0),
+				Size                   = UDim2.fromOffset(110, 26),
+				ZIndex                 = 16,
+				Parent                 = row,
+			})
+			corner(chip, 6)
+			local chipStroke = stroke(chip, 0.3, Theme.stroke, 1)
+			chipStrokes[chip] = chipStroke
+			paintChip(chip, findKeyFor(primary))
+			trackGlobal(chip.MouseButton1Click:Connect(function()
+				startCapture(primary, chip)
+			end))
+			local clearX = make("TextButton", {
+				AutoButtonColor        = false,
+				BackgroundTransparency = 1,
+				Font                   = Enum.Font.GothamBold,
+				Text                   = "\u{00D7}",
+				TextColor3             = Theme.danger,
+				TextSize               = 18,
+				AnchorPoint            = Vector2.new(1, 0.5),
+				Position               = UDim2.new(1, -4, 0.5, 0),
+				Size                   = UDim2.fromOffset(22, 22),
+				ZIndex                 = 16,
+				Parent                 = row,
+			})
+			trackGlobal(clearX.MouseButton1Click:Connect(function()
+				for k, v in pairs(State.keybinds) do
+					if v == primary then State.keybinds[k] = nil end
+				end
+				configSave()
+				paintChip(chip, nil)
+			end))
+		end
+	end
+	UI.renderKeybinds = renderKeybinds
+
+	-- =================== TOGGLES PAGE ===================
+	local pageTg = newPage()
+	tabs.toggles.page = pageTg
+	local tgList = makeList(pageTg, 0)
+
+	local TOGGLE_LIST = {
+		{ key = "fly",         text = "Fly",            on = "fly on",         off = "fly off" },
+		{ key = "noclip",      text = "Noclip",         on = "noclip on",      off = "noclip off" },
+		{ key = "god",         text = "Godmode",        on = "god on",         off = "god off" },
+		{ key = "invisible",   text = "Invisible",      on = "invisible on",   off = "invisible off" },
+		{ key = "infjump",     text = "Infinite Jump",  on = "infjump on",     off = "infjump off" },
+		{ key = "fullbright",  text = "Fullbright",     on = "fullbright on",  off = "fullbright off" },
+		{ key = "nofog",       text = "No Fog",         on = "nofog on",       off = "nofog off" },
+		{ key = "esp",         text = "ESP",            on = "esp on",         off = "esp off" },
+		{ key = "antiafk",     text = "Anti AFK",       on = "antiafk on",     off = "antiafk off" },
+		{ key = "antikick",    text = "Anti Kick",      on = "antikick on",    off = "antikick off" },
+	}
+	local NUMBER_LIST = {
+		{ key = "walkspeed", text = "Walk Speed", cmd = "speed",     min = 0,  max = 500 },
+		{ key = "jumppower", text = "Jump Power", cmd = "jump",      min = 0,  max = 500 },
+		{ key = "gravity",   text = "Gravity",    cmd = "gravity",   min = 0,  max = 1000 },
+		{ key = "hipheight", text = "Hip Height", cmd = "hipheight", min = 0,  max = 50 },
+		{ key = "flySpeed",  text = "Fly Speed",  cmd = "flyspeed",  min = 0,  max = 500 },
+		{ key = "fov",       text = "FOV",        cmd = "fov",       min = 20, max = 120 },
+	}
+
+	local toggleWidgets = {}
+	local function paintSwitch(sw, dot, on)
+		if on then
+			tween(sw,  0.15, { BackgroundColor3 = Theme.accentDeep, BackgroundTransparency = 0.1 })
+			tween(dot, 0.18, { Position = UDim2.new(1, -18, 0.5, 0), BackgroundColor3 = Theme.white })
+		else
+			tween(sw,  0.15, { BackgroundColor3 = Color3.fromRGB(0, 0, 0), BackgroundTransparency = 0.4 })
+			tween(dot, 0.18, { Position = UDim2.new(0, 4, 0.5, 0), BackgroundColor3 = Theme.muted })
+		end
+	end
+
+	local order = 0
+	-- section: toggles
+	do
+		order = order + 1
+		local hdr = make("TextLabel", {
+			BackgroundTransparency = 1,
+			Font                   = Enum.Font.GothamBold,
+			Text                   = "TOGGLES",
+			TextColor3             = Theme.accentBright,
+			TextSize               = 10,
+			TextXAlignment         = Enum.TextXAlignment.Left,
+			Size                   = UDim2.new(1, 0, 0, 18),
+			LayoutOrder            = order,
+			ZIndex                 = 15,
+			Parent                 = tgList,
+		})
+	end
+	for _, def in TOGGLE_LIST do
+		order = order + 1
+		local row = makeRow(tgList, 42, order)
+		local lbl = label(row, def.text, 12, "semi", Theme.text)
+		lbl.Size   = UDim2.new(1, -70, 1, 0)
+		lbl.ZIndex = 16
+
+		local sw = make("TextButton", {
+			AutoButtonColor        = false,
+			BackgroundColor3       = Color3.fromRGB(0, 0, 0),
+			BackgroundTransparency = 0.4,
+			BorderSizePixel        = 0,
+			Text                   = "",
+			AnchorPoint            = Vector2.new(1, 0.5),
+			Position               = UDim2.new(1, 0, 0.5, 0),
+			Size                   = UDim2.fromOffset(40, 22),
+			ZIndex                 = 16,
+			Parent                 = row,
+		})
+		corner(sw, 11)
+		stroke(sw, 0.35, Theme.stroke, 1)
+		local dot = make("Frame", {
+			AnchorPoint      = Vector2.new(0, 0.5),
+			BackgroundColor3 = Theme.muted,
+			BorderSizePixel  = 0,
+			Position         = UDim2.new(0, 4, 0.5, 0),
+			Size             = UDim2.fromOffset(14, 14),
+			ZIndex           = 17,
+			Parent           = sw,
+		})
+		corner(dot, 7)
+		paintSwitch(sw, dot, State.toggles[def.key] == true)
+		trackGlobal(sw.MouseButton1Click:Connect(function()
+			local current = State.toggles[def.key] == true
+			task.spawn(runLine, current and def.off or def.on)
+		end))
+		toggleWidgets[def.key] = { sw = sw, dot = dot }
+	end
+	-- section: numbers
+	do
+		order = order + 1
+		local hdr = make("TextLabel", {
+			BackgroundTransparency = 1,
+			Font                   = Enum.Font.GothamBold,
+			Text                   = "VALUES",
+			TextColor3             = Theme.accentBright,
+			TextSize               = 10,
+			TextXAlignment         = Enum.TextXAlignment.Left,
+			Size                   = UDim2.new(1, 0, 0, 22),
+			LayoutOrder            = order,
+			ZIndex                 = 15,
+			Parent                 = tgList,
+		})
+		local p = make("UIPadding", { PaddingTop = UDim.new(0, 8), Parent = hdr })
+	end
+	for _, def in NUMBER_LIST do
+		order = order + 1
+		local row = makeRow(tgList, 42, order)
+		local lbl = label(row, def.text, 12, "semi", Theme.text)
+		lbl.Size   = UDim2.new(1, -140, 1, 0)
+		lbl.ZIndex = 16
+		local field = make("TextBox", {
+			BackgroundColor3       = Color3.fromRGB(0, 0, 0),
+			BackgroundTransparency = 0.3,
+			BorderSizePixel        = 0,
+			ClearTextOnFocus       = false,
+			Font                   = Enum.Font.GothamSemibold,
+			Text                   = tostring(State.numbers[def.key] or 0),
+			TextColor3             = Theme.accentBright,
+			TextSize               = 11,
+			TextXAlignment         = Enum.TextXAlignment.Center,
+			AnchorPoint            = Vector2.new(1, 0.5),
+			Position               = UDim2.new(1, -48, 0.5, 0),
+			Size                   = UDim2.fromOffset(78, 26),
+			ZIndex                 = 16,
+			Parent                 = row,
+		})
+		corner(field, 6)
+		stroke(field, 0.3, Theme.stroke, 1)
+		local apply = make("TextButton", {
+			AutoButtonColor        = false,
+			BackgroundColor3       = Theme.accentDeep,
+			BackgroundTransparency = 0.3,
+			BorderSizePixel        = 0,
+			Font                   = Enum.Font.GothamBold,
+			Text                   = "SET",
+			TextColor3             = Theme.white,
+			TextSize               = 10,
+			AnchorPoint            = Vector2.new(1, 0.5),
+			Position               = UDim2.new(1, 0, 0.5, 0),
+			Size                   = UDim2.fromOffset(42, 26),
+			ZIndex                 = 16,
+			Parent                 = row,
+		})
+		corner(apply, 6)
+		stroke(apply, 0.2, Theme.accentBright, 1)
+		local function fire()
+			local n = tonumber(field.Text)
+			if not n then
+				err("invalid number: " .. tostring(field.Text))
+				field.Text = tostring(State.numbers[def.key] or 0)
+				return
+			end
+			n = math.clamp(n, def.min, def.max)
+			field.Text = tostring(n)
+			task.spawn(runLine, def.cmd .. " " .. tostring(n))
+		end
+		trackGlobal(apply.MouseButton1Click:Connect(fire))
+		trackGlobal(field.FocusLost:Connect(function(enter) if enter then fire() end end))
+		toggleWidgets["_num_" .. def.key] = { field = field, def = def }
+	end
+
+	-- =================== CONSOLE PAGE ===================
+	local pageCon = newPage()
+	tabs.console.page = pageCon
+	local conHeader = make("Frame", {
+		BackgroundTransparency = 1,
+		Size                   = UDim2.new(1, 0, 0, 32),
+		ZIndex                 = 14,
+		Parent                 = pageCon,
+	})
+	local conTitle = label(conHeader, "output log", 11, "semi", Theme.muted)
+	conTitle.Size   = UDim2.new(1, -90, 1, 0)
+	conTitle.ZIndex = 15
+	local clearBtn = make("TextButton", {
+		AutoButtonColor        = false,
+		BackgroundColor3       = Color3.fromRGB(0, 0, 0),
+		BackgroundTransparency = 0.4,
+		BorderSizePixel        = 0,
+		Font                   = Enum.Font.GothamBold,
+		Text                   = "CLEAR",
+		TextColor3             = Theme.muted,
+		TextSize               = 10,
+		AnchorPoint            = Vector2.new(1, 0.5),
+		Position               = UDim2.new(1, 0, 0.5, 0),
+		Size                   = UDim2.fromOffset(80, 24),
+		ZIndex                 = 15,
+		Parent                 = conHeader,
+	})
+	corner(clearBtn, 6)
+	stroke(clearBtn, 0.4, Theme.stroke, 1)
+	trackGlobal(clearBtn.MouseButton1Click:Connect(function()
+		State.outputHistory = {}
+		if UI.renderOutput then UI.renderOutput() end
+	end))
+
+	local output = make("ScrollingFrame", {
+		AutomaticCanvasSize        = Enum.AutomaticSize.Y,
+		BackgroundTransparency     = 1,
+		BorderSizePixel            = 0,
+		CanvasSize                 = UDim2.new(0, 0, 0, 0),
+		ScrollBarThickness         = 3,
+		ScrollBarImageColor3       = Theme.accent,
+		ScrollBarImageTransparency = 0.3,
+		ScrollingDirection         = Enum.ScrollingDirection.Y,
+		Position                   = UDim2.fromOffset(0, 38),
+		Size                       = UDim2.new(1, 0, 1, -38),
+		ZIndex                     = 14,
+		Parent                     = pageCon,
+	})
+	make("UIListLayout", {
+		Padding   = UDim.new(0, 3),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		Parent    = output,
+	})
+	padding(output, 4, 8, 0, 8)
+	UI.Output = output
+
+	local function colorOf(kind)
+		if kind == "ok"   then return Theme.success end
+		if kind == "warn" then return Theme.warn end
+		if kind == "err"  then return Theme.danger end
+		if kind == "cmd"  then return Theme.accentBright end
+		return Theme.text
+	end
+	local function prefixOf(kind)
+		if kind == "ok"   then return "\u{2713} " end
+		if kind == "warn" then return "\u{26A0} " end
+		if kind == "err"  then return "\u{00D7} " end
+		if kind == "cmd"  then return "\u{203A} " end
+		return "  "
+	end
+
+	renderOutput = function()
 		for _, c in output:GetChildren() do
 			if c:IsA("TextLabel") then c:Destroy() end
 		end
-		local start = math.max(1, #State.outputHistory - 200)
-		local idx = 0
-		for i = start, #State.outputHistory do
-			idx += 1
-			local entry = State.outputHistory[i]
-			local row = label(output, entry.text, 12, "medium", kindColor(entry.kind))
-			row.AutomaticSize = Enum.AutomaticSize.Y
-			row.Size = UDim2.new(1, -4, 0, 16)
-			row.TextWrapped = true
-			row.TextYAlignment = Enum.TextYAlignment.Top
-			row.LayoutOrder = idx
+		for i, entry in State.outputHistory do
+			local l = make("TextLabel", {
+				AutomaticSize          = Enum.AutomaticSize.Y,
+				BackgroundTransparency = 1,
+				BorderSizePixel        = 0,
+				Font                   = Enum.Font.Code,
+				Text                   = prefixOf(entry.kind) .. entry.text,
+				TextColor3             = colorOf(entry.kind),
+				TextSize               = 11,
+				TextXAlignment         = Enum.TextXAlignment.Left,
+				TextYAlignment         = Enum.TextYAlignment.Top,
+				TextWrapped            = true,
+				Size                   = UDim2.new(1, -4, 0, 14),
+				LayoutOrder            = i,
+				ZIndex                 = 15,
+				Parent                 = output,
+			})
 		end
 		task.defer(function()
-			output.CanvasPosition = Vector2.new(0, outLayout.AbsoluteContentSize.Y)
+			if output and output.Parent then
+				output.CanvasPosition = Vector2.new(0, 1e6)
+			end
 		end)
 	end
 	UI.renderOutput = renderOutput
 
-	-- Input shell
-	local inputShell = make("Frame", {
-		BackgroundColor3 = Theme.glass,
-		BackgroundTransparency = 0.12,
-		BorderSizePixel = 0,
-		Position = UDim2.new(0, 14, 1, -48),
-		Size = UDim2.new(1, -28, 0, 40),
-		Parent = body,
+	-- =================== BOTTOM INPUT BAR ===================
+	local bottom = make("Frame", {
+		BackgroundColor3       = Color3.fromRGB(0, 0, 0),
+		BackgroundTransparency = 0.45,
+		BorderSizePixel        = 0,
+		Position               = UDim2.new(0, 0, 1, -54),
+		Size                   = UDim2.new(1, 0, 0, 54),
+		ZIndex                 = 12,
+		Parent                 = root,
 	})
-	corner(inputShell, 12)
-	local inputStroke = stroke(inputShell, 0.55, Theme.stroke)
-	sheen(inputShell, 0.8, 1.0, 90)
+	padding(bottom, 16, 16, 10, 10)
+	local prefixBubble = make("Frame", {
+		BackgroundColor3       = Theme.accentDeep,
+		BackgroundTransparency = 0.4,
+		BorderSizePixel        = 0,
+		Size                   = UDim2.fromOffset(34, 34),
+		ZIndex                 = 13,
+		Parent                 = bottom,
+	})
+	corner(prefixBubble, 8)
+	stroke(prefixBubble, 0.3, Theme.accent, 1)
+	local prefixLabel = label(prefixBubble, State.prefix, 14, "bold", Theme.white)
+	prefixLabel.TextXAlignment = Enum.TextXAlignment.Center
+	prefixLabel.Size           = UDim2.new(1, 0, 1, 0)
+	prefixLabel.ZIndex         = 14
+	UI.PrefixLabel = prefixLabel
 
-	local prefixLbl = label(inputShell, State.prefix, 13, "bold", Theme.accentBright)
-	prefixLbl.TextXAlignment = Enum.TextXAlignment.Center
-	prefixLbl.Position = UDim2.fromOffset(10, 0)
-	prefixLbl.Size     = UDim2.fromOffset(16, 40)
-	UI.PrefixLabel = prefixLbl
-
-	local input = make("TextBox", {
+	local inputFrame = make("Frame", {
+		BackgroundColor3       = Color3.fromRGB(0, 0, 0),
+		BackgroundTransparency = 0.3,
+		BorderSizePixel        = 0,
+		Position               = UDim2.fromOffset(42, 0),
+		Size                   = UDim2.new(1, -94, 0, 34),
+		ZIndex                 = 13,
+		Parent                 = bottom,
+	})
+	corner(inputFrame, 8)
+	local inputStroke = stroke(inputFrame, 0.4, Theme.stroke, 1)
+	padding(inputFrame, 12, 12, 0, 0)
+	local inputBox = make("TextBox", {
 		BackgroundTransparency = 1,
-		BorderSizePixel = 0,
-		ClearTextOnFocus = false,
-		Font = Enum.Font.GothamMedium,
-		PlaceholderColor3 = Theme.dim,
-		PlaceholderText = "type a command and press Enter (help for list)",
-		Position = UDim2.fromOffset(30, 0),
-		Size = UDim2.new(1, -40, 1, 0),
-		Text = "",
-		TextColor3 = Theme.text,
-		TextSize = 12,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		Parent = inputShell,
+		BorderSizePixel        = 0,
+		ClearTextOnFocus       = false,
+		Font                   = Enum.Font.Code,
+		PlaceholderColor3      = Theme.dim,
+		PlaceholderText        = "type a command (or click one on the left)...",
+		Text                   = "",
+		TextColor3             = Theme.text,
+		TextSize               = 12,
+		TextXAlignment         = Enum.TextXAlignment.Left,
+		Size                   = UDim2.new(1, 0, 1, 0),
+		ZIndex                 = 14,
+		Parent                 = inputFrame,
 	})
-	UI.Input = input
-
-	trackGlobal(input.Focused:Connect(function()
-		tween(inputStroke, 0.15, { Transparency = 0.15, Color = Theme.accentBright })
+	UI.Input = inputBox
+	trackGlobal(inputBox.Focused:Connect(function()
+		tween(inputStroke, 0.1, { Color = Theme.accentBright, Transparency = 0.1 })
 	end))
-	trackGlobal(input.FocusLost:Connect(function(enterPressed)
-		tween(inputStroke, 0.15, { Transparency = 0.55, Color = Theme.stroke })
-		if enterPressed and input.Text ~= "" then
-			local line = input.Text
-			pushOutput("echo", "> " .. line)
-			table.insert(State.commandHistory, line)
-			if #State.commandHistory > 100 then table.remove(State.commandHistory, 1) end
-			State.historyIndex = #State.commandHistory + 1
-			input.Text = ""
-			task.spawn(runLine, line)
-		end
-	end))
-
-	-- Autocomplete popup
-	local acPanel = make("Frame", {
-		BackgroundColor3 = Theme.glassHigh,
-		BackgroundTransparency = 0.08,
-		BorderSizePixel = 0,
-		Position = UDim2.new(0, 14, 1, -84),
-		Size = UDim2.new(1, -28, 0, 0),
-		Visible = false,
-		ZIndex = 20,
-		Parent = body,
-	})
-	corner(acPanel, 10)
-	stroke(acPanel, 0.35, Theme.accent)
-	sheen(acPanel, 0.78, 1.0, 90)
-	local acLayout = make("UIListLayout", {
-		SortOrder = Enum.SortOrder.LayoutOrder,
-		Padding = UDim.new(0, 2),
-		Parent = acPanel,
-	})
-	padding(acPanel, 6, 6, 4, 4)
-
-	local function refreshAutocomplete()
-		local text = input.Text
-		for _, c in acPanel:GetChildren() do
-			if c:IsA("TextLabel") or c:IsA("TextButton") then c:Destroy() end
-		end
-		if text == "" or text:find(" ") then
-			acPanel.Visible = false
-			return
-		end
-		local low = text:lower()
-		local matches = {}
-		for name in CommandByAlias do
-			if name:sub(1, #low) == low then table.insert(matches, name) end
-		end
-		for name in State.aliases do
-			if name:sub(1, #low) == low then table.insert(matches, name .. " (alias)") end
-		end
-		table.sort(matches)
-		if #matches == 0 then acPanel.Visible = false return end
-		for i = 1, math.min(6, #matches) do
-			local row = label(acPanel, matches[i], 11, "medium", Theme.text)
-			row.Size = UDim2.new(1, 0, 0, 18)
-			row.LayoutOrder = i
-			row.ZIndex = 21
-		end
-		local h = math.min(6, #matches) * 20 + 10
-		acPanel.Size = UDim2.new(1, -28, 0, h)
-		acPanel.Position = UDim2.new(0, 14, 1, -48 - h - 4)
-		acPanel.Visible = true
-	end
-
-	trackGlobal(input:GetPropertyChangedSignal("Text"):Connect(refreshAutocomplete))
-
-	-- Command history (up/down) and Tab completion
-	trackGlobal(UIS.InputBegan:Connect(function(i, gp)
-		if gp then return end
-		if not input:IsFocused() then return end
-		if i.KeyCode == Enum.KeyCode.Up then
-			if #State.commandHistory == 0 then return end
-			State.historyIndex = math.max(1, State.historyIndex - 1)
-			input.Text = State.commandHistory[State.historyIndex] or ""
-			input.CursorPosition = #input.Text + 1
-		elseif i.KeyCode == Enum.KeyCode.Down then
-			if #State.commandHistory == 0 then return end
-			State.historyIndex = math.min(#State.commandHistory + 1, State.historyIndex + 1)
-			input.Text = State.commandHistory[State.historyIndex] or ""
-			input.CursorPosition = #input.Text + 1
-		elseif i.KeyCode == Enum.KeyCode.Tab then
-			local text = input.Text
-			if text ~= "" and not text:find(" ") then
-				local low = text:lower()
-				for name in CommandByAlias do
-					if name:sub(1, #low) == low then
-						input.Text = name .. " "
-						input.CursorPosition = #input.Text + 1
-						break
-					end
+	trackGlobal(inputBox.FocusLost:Connect(function(enter)
+		tween(inputStroke, 0.1, { Color = Theme.stroke, Transparency = 0.4 })
+		if enter then
+			local text = inputBox.Text
+			if text and text ~= "" then
+				table.insert(State.commandHistory, text)
+				if #State.commandHistory > 100 then
+					table.remove(State.commandHistory, 1)
 				end
+				State.historyIndex = 0
+				inputBox.Text = ""
+				pushOutput("cmd", text)
+				task.spawn(runLine, text)
 			end
 		end
 	end))
-
-	-- Help overlay
-	local helpOverlay = make("Frame", {
-		BackgroundColor3 = Theme.void,
-		BackgroundTransparency = 0.08,
-		BorderSizePixel = 0,
-		Position = UDim2.fromScale(0, 0),
-		Size = UDim2.fromScale(1, 1),
-		Visible = false,
-		ZIndex = 50,
-		Parent = root,
+	local runAll = make("TextButton", {
+		AutoButtonColor        = false,
+		BackgroundColor3       = Theme.accentDeep,
+		BackgroundTransparency = 0.2,
+		BorderSizePixel        = 0,
+		Font                   = Enum.Font.GothamBold,
+		Text                   = "RUN",
+		TextColor3             = Theme.white,
+		TextSize               = 11,
+		AnchorPoint            = Vector2.new(1, 0),
+		Position               = UDim2.new(1, 0, 0, 0),
+		Size                   = UDim2.fromOffset(44, 34),
+		ZIndex                 = 13,
+		Parent                 = bottom,
 	})
-	corner(helpOverlay, 20)
-
-	local helpTitle = label(helpOverlay, "Commands", 15, "bold", Theme.white)
-	helpTitle.Position = UDim2.fromOffset(18, 14)
-	helpTitle.Size     = UDim2.fromOffset(240, 22)
-	helpTitle.ZIndex   = 51
-
-	local helpSub = label(helpOverlay, "click a row to insert", 10, nil, Theme.muted)
-	helpSub.Position = UDim2.fromOffset(18, 36)
-	helpSub.Size     = UDim2.fromOffset(240, 16)
-	helpSub.ZIndex   = 51
-
-	local helpCloseBtn, helpCloseStroke, helpCloseScale = button(helpOverlay, "CLOSE", 10)
-	helpCloseBtn.Position = UDim2.new(1, -78, 0, 12)
-	helpCloseBtn.Size     = UDim2.fromOffset(64, 26)
-	helpCloseBtn.ZIndex   = 52
-	bindButtonMotion(helpCloseBtn, helpCloseStroke, helpCloseScale)
-
-	local helpList = make("ScrollingFrame", {
-		BackgroundTransparency = 1,
-		BorderSizePixel = 0,
-		CanvasSize = UDim2.fromOffset(0, 0),
-		Position = UDim2.fromOffset(14, 60),
-		Size = UDim2.new(1, -28, 1, -74),
-		ScrollBarImageColor3 = Theme.accent,
-		ScrollBarImageTransparency = 0.7,
-		ScrollBarThickness = 2,
-		ScrollingDirection = Enum.ScrollingDirection.Y,
-		TopImage = "", MidImage = "", BottomImage = "",
-		ZIndex = 51,
-		Parent = helpOverlay,
-	})
-	padding(helpList, 2, 2, 2, 10)
-	local helpLayout = make("UIListLayout", {
-		SortOrder = Enum.SortOrder.LayoutOrder,
-		Padding = UDim.new(0, 4),
-		Parent = helpList,
-	})
-	trackGlobal(helpLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-		helpList.CanvasSize = UDim2.fromOffset(0, helpLayout.AbsoluteContentSize.Y + 8)
+	corner(runAll, 8)
+	stroke(runAll, 0.2, Theme.accentBright, 1)
+	trackGlobal(runAll.MouseEnter:Connect(function()
+		tween(runAll, 0.1, { BackgroundTransparency = 0.05 })
+	end))
+	trackGlobal(runAll.MouseLeave:Connect(function()
+		tween(runAll, 0.1, { BackgroundTransparency = 0.2 })
+	end))
+	trackGlobal(runAll.MouseButton1Click:Connect(function()
+		local text = inputBox.Text
+		if text and text ~= "" then
+			table.insert(State.commandHistory, text)
+			State.historyIndex = 0
+			inputBox.Text = ""
+			pushOutput("cmd", text)
+			task.spawn(runLine, text)
+		end
 	end))
 
-	local function populateHelp()
-		for _, c in helpList:GetChildren() do
-			if c:IsA("TextButton") then c:Destroy() end
+	-- Command history (Up / Down) ----------------------------------------
+	trackGlobal(UIS.InputBegan:Connect(function(input, gp)
+		if not inputBox:IsFocused() then return end
+		if input.KeyCode == Enum.KeyCode.Up then
+			if #State.commandHistory == 0 then return end
+			State.historyIndex = math.min(State.historyIndex + 1, #State.commandHistory)
+			local idx = #State.commandHistory - State.historyIndex + 1
+			inputBox.Text = State.commandHistory[idx] or ""
+			inputBox.CursorPosition = #inputBox.Text + 1
+		elseif input.KeyCode == Enum.KeyCode.Down then
+			if #State.commandHistory == 0 then return end
+			State.historyIndex = math.max(0, State.historyIndex - 1)
+			if State.historyIndex == 0 then
+				inputBox.Text = ""
+			else
+				local idx = #State.commandHistory - State.historyIndex + 1
+				inputBox.Text = State.commandHistory[idx] or ""
+			end
+			inputBox.CursorPosition = #inputBox.Text + 1
 		end
-		local primaries = {}
-		for primary, def in Commands do table.insert(primaries, { primary = primary, def = def }) end
-		table.sort(primaries, function(a, b) return a.primary < b.primary end)
-		for i, entry in primaries do
-			local def = entry.def
-			local row = make("TextButton", {
-				AutoButtonColor = false,
-				BackgroundColor3 = Theme.glass,
-				BackgroundTransparency = 0.25,
-				BorderSizePixel = 0,
-				Font = Enum.Font.Gotham,
-				Text = "",
-				Size = UDim2.new(1, -4, 0, 36),
-				LayoutOrder = i,
-				ZIndex = 52,
-				Parent = helpList,
-			})
-			corner(row, 10)
-			stroke(row, 0.6, Theme.stroke)
-			sheen(row, 0.84, 1.0, 90)
-			local nameLbl = label(row, table.concat(def.names, " / "), 12, "bold", Theme.accentBright)
-			nameLbl.Position = UDim2.fromOffset(10, 4)
-			nameLbl.Size     = UDim2.new(1, -20, 0, 16)
-			nameLbl.ZIndex   = 53
-			local descLbl = label(row, def.desc or "", 10, nil, Theme.muted)
-			descLbl.Position = UDim2.fromOffset(10, 20)
-			descLbl.Size     = UDim2.new(1, -20, 0, 14)
-			descLbl.ZIndex   = 53
-			trackGlobal(row.MouseEnter:Connect(function()
-				tween(row, 0.12, { BackgroundColor3 = Theme.glassHover })
-			end))
-			trackGlobal(row.MouseLeave:Connect(function()
-				tween(row, 0.12, { BackgroundColor3 = Theme.glass })
-			end))
-			trackGlobal(row.MouseButton1Click:Connect(function()
-				helpOverlay.Visible = false
-				input.Text = def.names[1] .. " "
-				input:CaptureFocus()
-				input.CursorPosition = #input.Text + 1
-			end))
+	end))
+
+	-- =================== FLOATING HUD CHIP STRIP ===================
+	local hud = make("Frame", {
+		AnchorPoint            = Vector2.new(0.5, 0),
+		BackgroundColor3       = Color3.fromRGB(0, 0, 0),
+		BackgroundTransparency = 0.5,
+		BorderSizePixel        = 0,
+		Position               = UDim2.new(0.5, 0, 0, 58),
+		Size                   = UDim2.new(0, 0, 0, 24),
+		AutomaticSize          = Enum.AutomaticSize.X,
+		Visible                = false,
+		ZIndex                 = 50,
+		Parent                 = gui,
+	})
+	corner(hud, 10)
+	stroke(hud, 0.3, Theme.accent, 1)
+	padding(hud, 10, 10, 2, 2)
+	make("UIListLayout", {
+		FillDirection     = Enum.FillDirection.Horizontal,
+		Padding           = UDim.new(0, 8),
+		VerticalAlignment = Enum.VerticalAlignment.Center,
+		Parent            = hud,
+	})
+	UI.hudStrip = hud
+
+	renderHud = function()
+		for _, c in hud:GetChildren() do
+			if c:IsA("TextLabel") then c:Destroy() end
+		end
+		local any = false
+		for _, def in TOGGLE_LIST do
+			if State.toggles[def.key] then
+				any = true
+				local chipLbl = make("TextLabel", {
+					AutomaticSize          = Enum.AutomaticSize.X,
+					BackgroundTransparency = 1,
+					Font                   = Enum.Font.GothamSemibold,
+					Text                   = def.text:lower(),
+					TextColor3             = Theme.accentBright,
+					TextSize               = 11,
+					Size                   = UDim2.new(0, 0, 1, 0),
+					ZIndex                 = 51,
+					Parent                 = hud,
+				})
+			end
+		end
+		hud.Visible = any
+		for key, widget in pairs(toggleWidgets) do
+			if widget.sw and widget.dot then
+				paintSwitch(widget.sw, widget.dot, State.toggles[key] == true)
+			end
 		end
 	end
+	UI.renderHud = renderHud
 
-	trackGlobal(helpBtn.MouseButton1Click:Connect(function()
-		populateHelp()
-		helpOverlay.Visible = true
-	end))
-	trackGlobal(helpCloseBtn.MouseButton1Click:Connect(function()
-		helpOverlay.Visible = false
-	end))
-
-	-- Minimize behavior
-	local prevSize = root.Size
-	local minimized = false
-	trackGlobal(minBtn.MouseButton1Click:Connect(function()
-		if minimized then
-			minimized = false
-			minBtn.Text = "–"
-			body.Visible = true
-			tween(root, 0.22, { Size = prevSize }, Enum.EasingStyle.Back)
+	-- =================== MINIMIZE / CLOSE ===================
+	local function setMinimized(on)
+		State.minimized = on
+		if on then
+			root.Visible = false
+			chip.Visible = true
+			if UI.Blur then tween(UI.Blur, 0.2, { Size = 0 }) end
 		else
-			minimized = true
-			prevSize = root.Size
-			minBtn.Text = "+"
-			tween(root, 0.22, { Size = UDim2.fromOffset(640, 56) }, Enum.EasingStyle.Quart)
-			task.delay(0.22, function() if minimized then body.Visible = false end end)
+			root.Visible = true
+			chip.Visible = false
+			if UI.Blur then tween(UI.Blur, 0.3, { Size = 8 }) end
 		end
+	end
+	trackGlobal(minBtn.MouseButton1Click:Connect(function() setMinimized(true) end))
+	trackGlobal(chip.MouseButton1Click:Connect(function() setMinimized(false) end))
+
+	function UI.setVisible(v)
+		State.uiVisible = v
+		gui.Enabled = v
+		if v then
+			if UI.Blur then tween(UI.Blur, 0.3, { Size = State.minimized and 0 or 8 }) end
+		else
+			if UI.Blur then tween(UI.Blur, 0.2, { Size = 0 }) end
+		end
+	end
+	trackGlobal(closeBtn.MouseButton1Click:Connect(function()
+		UI.setVisible(false)
 	end))
 
-	UI.setVisible = function(v)
-		gui.Enabled = v
-		State.uiVisible = v
-	end
+	-- Initial paint + first tab ------------------------------------------
+	renderCommands()
+	renderKeybinds()
+	renderOutput()
+	renderHud()
+	showTab("commands")
 
-	makeDraggable(root, topbar)
-
-	-- Viewport scale
-	local function updateScale()
-		local cam = Workspace.CurrentCamera
-		if not cam then return end
-		local vp = cam.ViewportSize
-		local s = math.min((vp.X - 24) / 640, (vp.Y - 24) / 440, 1)
-		UI.RootScale.Scale = math.clamp(s, 0.6, 1)
-	end
-	updateScale()
-	local camConn
-	local function bindCam()
-		if camConn then pcall(function() camConn:Disconnect() end) end
-		local cam = Workspace.CurrentCamera
-		if not cam then return end
-		camConn = cam:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale)
-		trackGlobal(camConn)
-	end
-	bindCam()
-	trackGlobal(Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindCam))
-
-	-- Lighting blur toggle
-	if UI.Blur then tween(UI.Blur, 0.3, { Size = 10 }) end
+	if UI.Blur then tween(UI.Blur, 0.5, { Size = 8 }) end
 end
 
 -- =============================================================================
@@ -2410,6 +2956,8 @@ end
 -- =============================================================================
 local function installKeybinds()
 	trackGlobal(UIS.InputBegan:Connect(function(i, gp)
+		-- Keybind-capture mode: steal the first key for the pending chip.
+		if UI.consumeKey and UI.consumeKey(i.KeyCode) then return end
 		if gp then return end
 		-- UI toggle
 		if i.KeyCode == State.toggleKey then
