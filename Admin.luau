@@ -2326,8 +2326,22 @@ local function tpPart(name)
 	okMsg(("tp -> part %s"):format(found.Name))
 end
 
--- chams: Highlight-based through-wall ESP -------------------------------
+-- chams: Highlight-based ESP with LOS visibility coloring ---------------
+-- Modes: "vis" = red when occluded, green when line-of-sight clear.
+--        "solid" = purple (theme accent).
+State.__chamsMode = State.__chamsMode or "vis"
+local CHAMS_VIS_COLOR  = Color3.fromRGB(80, 240, 120)   -- green: line-of-sight clear
+local CHAMS_OCC_COLOR  = Color3.fromRGB(255, 70, 70)    -- red:   behind cover
 local chamsMap = {}
+
+local function chamsColorsForMode()
+	if State.__chamsMode == "solid" then
+		return Theme.accent, Theme.accentBright
+	end
+	-- "vis" start neutral-red (updated by the loop per-frame)
+	return CHAMS_OCC_COLOR, CHAMS_OCC_COLOR
+end
+
 local function clearChamsAll()
 	for plr, data in pairs(chamsMap) do
 		if data.highlight then pcall(function() data.highlight:Destroy() end) end
@@ -2335,20 +2349,27 @@ local function clearChamsAll()
 	end
 	chamsMap = {}
 end
+
+local function buildHighlight(char)
+	local fill, outline = chamsColorsForMode()
+	local h = Instance.new("Highlight")
+	h.Name                = "\0"
+	h.FillColor           = fill
+	h.FillTransparency    = 0.55
+	h.OutlineColor        = outline
+	h.OutlineTransparency = 0
+	h.DepthMode           = Enum.HighlightDepthMode.AlwaysOnTop
+	h.Adornee             = char
+	h.Parent              = char
+	return h
+end
+
 local function attachChams(plr)
 	if plr == LocalPlayer then return end
 	if chamsMap[plr] and chamsMap[plr].highlight and chamsMap[plr].highlight.Parent then return end
 	local char = plr.Character
 	if not char then return end
-	local h = Instance.new("Highlight")
-	h.Name             = "\0"
-	h.FillColor        = Theme.accent
-	h.FillTransparency = 0.55
-	h.OutlineColor     = Theme.accentBright
-	h.OutlineTransparency = 0
-	h.DepthMode        = Enum.HighlightDepthMode.AlwaysOnTop
-	h.Adornee          = char
-	h.Parent           = char
+	local h = buildHighlight(char)
 	chamsMap[plr] = chamsMap[plr] or {}
 	chamsMap[plr].highlight = h
 	if not chamsMap[plr].charConn then
@@ -2358,21 +2379,61 @@ local function attachChams(plr)
 			if chamsMap[plr] and chamsMap[plr].highlight then
 				pcall(function() chamsMap[plr].highlight:Destroy() end)
 			end
-			local h2 = Instance.new("Highlight")
-			h2.Name             = "\0"
-			h2.FillColor        = Theme.accent
-			h2.FillTransparency = 0.55
-			h2.OutlineColor     = Theme.accentBright
-			h2.DepthMode        = Enum.HighlightDepthMode.AlwaysOnTop
-			h2.Adornee          = newChar
-			h2.Parent           = newChar
-			chamsMap[plr].highlight = h2
+			chamsMap[plr].highlight = buildHighlight(newChar)
 		end)
 	end
 end
+
+local function repaintAllChams()
+	local fill, outline = chamsColorsForMode()
+	for _, data in pairs(chamsMap) do
+		if data.highlight and data.highlight.Parent then
+			data.highlight.FillColor    = fill
+			data.highlight.OutlineColor = outline
+		end
+	end
+end
+
+-- Visibility loop: raycast from the camera to each tracked player and
+-- color the highlight green when the ray hits nothing (or just that char),
+-- red when something blocks the view.
+local function startChamsVisLoop()
+	stopLoop("chams_vis")
+	if State.__chamsMode ~= "vis" then return end
+	startLoop("chams_vis", function()
+		local cam = Workspace.CurrentCamera
+		if not cam then return end
+		local origin = cam.CFrame.Position
+		local myChar = LocalPlayer.Character
+		for plr, data in pairs(chamsMap) do
+			local char = plr.Character
+			local hl   = data.highlight
+			if char and hl and hl.Parent then
+				local hrp = char:FindFirstChild("HumanoidRootPart")
+					or char:FindFirstChild("UpperTorso")
+					or char:FindFirstChild("Torso")
+					or char.PrimaryPart
+				if hrp then
+					local params = RaycastParams.new()
+					params.FilterType                 = Enum.RaycastFilterType.Exclude
+					params.FilterDescendantsInstances = { myChar or {}, char }
+					params.IgnoreWater                = true
+					local dir = hrp.Position - origin
+					local hit = Workspace:Raycast(origin, dir, params)
+					local visible = (hit == nil)
+					local color = visible and CHAMS_VIS_COLOR or CHAMS_OCC_COLOR
+					hl.FillColor    = color
+					hl.OutlineColor = color
+				end
+			end
+		end
+	end, 15)
+end
+
 local function setChams(on)
 	State.toggles.chams = on
 	dropScope("chams")
+	stopLoop("chams_vis")
 	if on then
 		for _, plr in Players:GetPlayers() do attachChams(plr) end
 		trackScope("chams", Players.PlayerAdded:Connect(function(plr)
@@ -2397,11 +2458,24 @@ local function setChams(on)
 				chamsMap[plr] = nil
 			end
 		end))
-		okMsg("chams on")
+		startChamsVisLoop()
+		okMsg(("chams on (%s)"):format(State.__chamsMode))
 	else
 		clearChamsAll()
 		info("chams off")
 	end
+end
+
+local function setChamsMode(mode)
+	mode = (mode or ""):lower()
+	if mode ~= "vis" and mode ~= "solid" then
+		err("usage: chamsmode <vis|solid>")
+		return
+	end
+	State.__chamsMode = mode
+	repaintAllChams()
+	if State.toggles.chams then startChamsVisLoop() end
+	okMsg("chams mode: " .. mode)
 end
 
 -- tracers: Drawing lines from bottom-center to each player --------------
@@ -2625,9 +2699,14 @@ registerCommand({
 	run = function(args) tpPart(args[1]) end,
 })
 registerCommand({
-	names = { "chams" }, desc = "filled-color ESP through walls",
+	names = { "chams" }, desc = "filled-color ESP; red=behind wall, green=visible",
 	usage = "chams [on|off]",
 	run = function(args) setChams(parseBool(args[1], State.toggles.chams)) end,
+})
+registerCommand({
+	names = { "chamsmode" }, desc = "chams color scheme: vis (red/green) or solid (purple)",
+	usage = "chamsmode <vis|solid>",
+	run = function(args) setChamsMode(args[1]) end,
 })
 registerCommand({
 	names = { "tracers" }, desc = "line from screen to each player",
